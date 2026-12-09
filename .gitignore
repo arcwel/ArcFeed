@@ -1,0 +1,23 @@
+# Dependencies & build artifacts
+node_modules/
+build/
+dist/
+coverage/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.crt
+*firebase-adminsdk*.json
+*service-account*.json
+serviceAccountKey.json
+firebase-applet-config.json
+
+# Local runtime state & OS files
+.arcfeed-data/
+.DS_Store
+*.log

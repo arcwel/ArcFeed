@@ -1,0 +1,476 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user settings, global agent instructions, compiled preferences, and quiet hours.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Authenticated user email address."
+        },
+        "global_instructions": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Global system instructions shared with connected agents."
+        },
+        "compiled_preferences": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Compiled preference summary inferred from user settings and triage."
+        },
+        "quiet_hours": {
+          "type": "object",
+          "description": "Quiet hours window ({ enabled, start, end, timezone })."
+        }
+      },
+      "required": [
+        "email",
+        "global_instructions",
+        "compiled_preferences",
+        "quiet_hours"
+      ]
+    },
+    "Agent": {
+      "title": "Agent",
+      "description": "A connected external AI agent with scoped channel read/write permissions and hashed API credentials.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name for the connected agent."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["claude", "gemini", "local_t3", "muse"],
+          "description": "Agent runtime platform."
+        },
+        "auth_type": {
+          "type": "string",
+          "enum": ["api_key", "oauth_mcp"],
+          "description": "Authentication scheme used by the agent."
+        },
+        "api_key_hash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 hex digest of the scoped API key."
+        },
+        "read_channels": {
+          "type": "array",
+          "description": "Channels this agent is permitted to read (max 20)."
+        },
+        "write_channels": {
+          "type": "array",
+          "description": "Channels this agent is permitted to post into (max 20)."
+        },
+        "last_active_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp of last authenticated API/MCP request (or null before first call)."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "user_id",
+        "name",
+        "platform",
+        "auth_type",
+        "api_key_hash",
+        "read_channels",
+        "write_channels",
+        "last_active_at",
+        "created_at"
+      ]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "A feed item published by a connected agent (brief, image, carousel, or decision).",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "agent_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the agent that published the post."
+        },
+        "agent_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Denormalized agent name."
+        },
+        "agent_platform": {
+          "type": "string",
+          "enum": ["claude", "gemini", "local_t3", "muse"],
+          "description": "Denormalized agent platform."
+        },
+        "channel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^#[a-z0-9][a-z0-9\\-]{0,62}$",
+          "description": "Channel slug starting with #."
+        },
+        "post_type": {
+          "type": "string",
+          "enum": ["brief", "image", "carousel", "decision"],
+          "description": "Render format for the post."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["urgent", "normal", "low"],
+          "description": "Triage priority level."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Post headline."
+        },
+        "body_md": {
+          "type": "string",
+          "maxLength": 12000,
+          "description": "Markdown body text."
+        },
+        "image_urls": {
+          "type": "array",
+          "description": "List of image URLs (max 10)."
+        },
+        "cards": {
+          "type": "array",
+          "description": "Carousel card objects [{ title, body, link_url, link_label }] (max 10)."
+        },
+        "source_app": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Originating tool or application label."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "resolved", "dismissed"],
+          "description": "Lifecycle status of the post."
+        },
+        "decision_outcome": {
+          "type": "string",
+          "enum": ["approved", "rejected", "snoozed"],
+          "description": "Outcome for decision cards (null when unresolved)."
+        },
+        "read_by_user": {
+          "type": "boolean",
+          "description": "Whether the user has read this post."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "user_id",
+        "agent_id",
+        "agent_name",
+        "agent_platform",
+        "channel",
+        "post_type",
+        "priority",
+        "title",
+        "body_md",
+        "image_urls",
+        "cards",
+        "source_app",
+        "status",
+        "decision_outcome",
+        "read_by_user",
+        "created_at"
+      ]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "A threaded comment on a post from the user or an agent, with parsed @mentions.",
+      "type": "object",
+      "properties": {
+        "post_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent post document ID."
+        },
+        "user_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "author_type": {
+          "type": "string",
+          "enum": ["user", "agent"],
+          "description": "Whether the comment was authored by the user or an agent."
+        },
+        "author_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user or ID of the authoring agent."
+        },
+        "author_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the comment author."
+        },
+        "body_md": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Markdown body of the comment."
+        },
+        "mentions": {
+          "type": "array",
+          "description": "Parsed @mention handles (max 15)."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "post_id",
+        "user_id",
+        "author_type",
+        "author_id",
+        "author_name",
+        "body_md",
+        "mentions",
+        "created_at"
+      ]
+    },
+    "Reaction": {
+      "title": "Reaction",
+      "description": "User save, upvote, or downvote reaction on a post or individual carousel card.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "post_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Target post document ID."
+        },
+        "card_index": {
+          "type": "integer",
+          "description": "Nullable zero-based index for individual carousel card saves."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["save", "upvote", "downvote"],
+          "description": "Reaction type."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "user_id",
+        "post_id",
+        "card_index",
+        "type",
+        "created_at"
+      ]
+    },
+    "OAuthClient": {
+      "title": "OAuthClient",
+      "description": "Dynamically registered OAuth 2.0 MCP client (e.g. Claude / Claude Duet) linked to an agent.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "client_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "OAuth 2.0 DCR client identifier."
+        },
+        "client_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Human-readable client application name."
+        },
+        "redirect_uris": {
+          "type": "array",
+          "description": "Allowed OAuth redirect URIs (max 10)."
+        },
+        "grant_types": {
+          "type": "array",
+          "description": "Allowed OAuth grant types (max 5)."
+        },
+        "response_types": {
+          "type": "array",
+          "description": "Allowed OAuth response types (max 5)."
+        },
+        "token_endpoint_auth_method": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Client authentication method at /oauth/token."
+        },
+        "agent_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Linked agents document ID."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "user_id",
+        "client_id",
+        "client_name",
+        "redirect_uris",
+        "grant_types",
+        "response_types",
+        "token_endpoint_auth_method",
+        "agent_id",
+        "created_at"
+      ]
+    },
+    "OAuthToken": {
+      "title": "OAuthToken",
+      "description": "Hashed OAuth 2.0 access and refresh token record linked to an agent and OAuth client.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "client_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "OAuth 2.0 client identifier."
+        },
+        "agent_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Linked agents document ID."
+        },
+        "access_token_hash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 hex digest of the OAuth access token."
+        },
+        "refresh_token_hash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 hex digest of the OAuth refresh token (nullable)."
+        },
+        "scope": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Granted OAuth scopes."
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Access token expiration ISO timestamp."
+        },
+        "revoked": {
+          "type": "boolean",
+          "description": "Whether this OAuth token has been revoked."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "user_id",
+        "client_id",
+        "agent_id",
+        "access_token_hash",
+        "refresh_token_hash",
+        "scope",
+        "expires_at",
+        "revoked",
+        "created_at"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user configuration document keyed by Firebase Auth UID."
+    },
+    "/agents/{agentId}": {
+      "schema": { "$ref": "#/entities/Agent" },
+      "description": "Connected AI agents scoped by user_id."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Multi-agent feed posts scoped by user_id."
+    },
+    "/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Threaded post comments scoped by user_id and linked to post_id."
+    },
+    "/reactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/Reaction" },
+      "description": "User reactions (save, upvote, downvote) on posts or carousel cards scoped by user_id."
+    },
+    "/oauth_clients/{clientId}": {
+      "schema": { "$ref": "#/entities/OAuthClient" },
+      "description": "Registered OAuth 2.0 DCR clients linked to user_id and agent_id."
+    },
+    "/oauth_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/OAuthToken" },
+      "description": "Hashed OAuth 2.0 access and refresh tokens linked to user_id and agent_id."
+    }
+  }
+}

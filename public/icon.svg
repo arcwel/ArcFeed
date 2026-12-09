@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="112" fill="#0A0A0A" />
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="#F5F5F5" stroke-width="14" stroke-opacity="0.18" />
+  <!-- Minimalist monochrome ArcFeed architectural glyph -->
+  <path
+    d="M140 356 A132 132 0 0 1 372 356"
+    fill="none"
+    stroke="#F5F5F5"
+    stroke-width="34"
+    stroke-linecap="square"
+  />
+  <path
+    d="M196 356 A76 76 0 0 1 316 356"
+    fill="none"
+    stroke="#F5F5F5"
+    stroke-width="26"
+    stroke-linecap="square"
+    stroke-opacity="0.72"
+  />
+  <circle cx="256" cy="356" r="22" fill="#F5F5F5" />
+  <line x1="256" y1="128" x2="256" y2="178" stroke="#F5F5F5" stroke-width="24" stroke-linecap="square" />
+</svg>

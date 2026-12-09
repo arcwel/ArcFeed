@@ -1,0 +1,373 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Hardened Global Primitives
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidChannelString(ch) {
+      return ch is string && ch.size() >= 2 && ch.size() <= 64 && ch.matches('^#[a-z0-9][a-z0-9\\-]{0,62}$');
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 512));
+    }
+
+    function isValidChannelList(arr) {
+      return arr is list && arr.size() <= 20 && (arr.size() == 0 || isValidChannelString(arr[0]));
+    }
+
+    function isValidCardsList(arr) {
+      return arr is list && arr.size() <= 10 && (
+        arr.size() == 0 || (
+          arr[0] is map &&
+          arr[0].keys().hasAll(['title', 'body']) &&
+          arr[0].keys().hasOnly(['title', 'body', 'link_url', 'link_label']) &&
+          arr[0].title is string && arr[0].title.size() >= 1 && arr[0].title.size() <= 200 &&
+          arr[0].body is string && arr[0].body.size() <= 2000 &&
+          (!('link_url' in arr[0]) || arr[0].link_url == null || (arr[0].link_url is string && arr[0].link_url.size() <= 512)) &&
+          (!('link_label' in arr[0]) || arr[0].link_label == null || (arr[0].link_label is string && arr[0].link_label.size() <= 120))
+        )
+      );
+    }
+
+    function isValidQuietHours(qh) {
+      return qh is map &&
+        qh.keys().hasAll(['enabled', 'start', 'end']) &&
+        qh.keys().hasOnly(['enabled', 'start', 'end', 'timezone']) &&
+        qh.enabled is bool &&
+        qh.start is string && qh.start.size() <= 10 &&
+        qh.end is string && qh.end.size() <= 10 &&
+        (!('timezone' in qh) || (qh.timezone is string && qh.timezone.size() <= 64));
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['email', 'global_instructions', 'compiled_preferences', 'quiet_hours']) &&
+        data.keys().hasOnly(['email', 'global_instructions', 'compiled_preferences', 'quiet_hours']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.global_instructions is string && data.global_instructions.size() <= 4000 &&
+        data.compiled_preferences is string && data.compiled_preferences.size() <= 4000 &&
+        isValidQuietHours(data.quiet_hours);
+    }
+
+    function isValidAgent(data) {
+      return data.keys().hasAll([
+          'user_id', 'name', 'platform', 'auth_type', 'api_key_hash',
+          'read_channels', 'write_channels', 'last_active_at', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'user_id', 'name', 'platform', 'auth_type', 'api_key_hash',
+          'read_channels', 'write_channels', 'last_active_at', 'created_at'
+        ]) &&
+        isValidId(data.user_id) &&
+        data.user_id == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.platform in ['claude', 'gemini', 'local_t3', 'muse'] &&
+        data.auth_type in ['api_key', 'oauth_mcp'] &&
+        data.api_key_hash is string && data.api_key_hash.size() == 64 && data.api_key_hash.matches('^[a-f0-9]{64}$') &&
+        isValidChannelList(data.read_channels) &&
+        isValidChannelList(data.write_channels) &&
+        (data.last_active_at == null || data.last_active_at is timestamp) &&
+        data.created_at is timestamp;
+    }
+
+    function isValidPost(data) {
+      return data.keys().hasAll([
+          'user_id', 'agent_id', 'agent_name', 'agent_platform', 'channel',
+          'post_type', 'priority', 'title', 'body_md', 'image_urls', 'cards',
+          'source_app', 'status', 'decision_outcome', 'read_by_user', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'user_id', 'agent_id', 'agent_name', 'agent_platform', 'channel',
+          'post_type', 'priority', 'title', 'body_md', 'image_urls', 'cards',
+          'source_app', 'status', 'decision_outcome', 'read_by_user', 'created_at'
+        ]) &&
+        isValidId(data.user_id) &&
+        data.user_id == request.auth.uid &&
+        isValidId(data.agent_id) &&
+        data.agent_name is string && data.agent_name.size() >= 1 && data.agent_name.size() <= 80 &&
+        data.agent_platform in ['claude', 'gemini', 'local_t3', 'muse'] &&
+        isValidChannelString(data.channel) &&
+        data.post_type in ['brief', 'image', 'carousel', 'decision'] &&
+        data.priority in ['urgent', 'normal', 'low'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+        data.body_md is string && data.body_md.size() <= 12000 &&
+        isValidStringList(data.image_urls, 10) &&
+        isValidCardsList(data.cards) &&
+        data.source_app is string && data.source_app.size() <= 80 &&
+        data.status in ['active', 'resolved', 'dismissed'] &&
+        (data.decision_outcome == null || data.decision_outcome in ['approved', 'rejected', 'snoozed']) &&
+        data.read_by_user is bool &&
+        data.created_at is timestamp;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll([
+          'post_id', 'user_id', 'author_type', 'author_id',
+          'author_name', 'body_md', 'mentions', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'post_id', 'user_id', 'author_type', 'author_id',
+          'author_name', 'body_md', 'mentions', 'created_at'
+        ]) &&
+        isValidId(data.post_id) &&
+        isValidId(data.user_id) &&
+        data.user_id == request.auth.uid &&
+        data.author_type in ['user', 'agent'] &&
+        isValidId(data.author_id) &&
+        data.author_name is string && data.author_name.size() >= 1 && data.author_name.size() <= 80 &&
+        data.body_md is string && data.body_md.size() >= 1 && data.body_md.size() <= 4000 &&
+        isValidStringList(data.mentions, 15) &&
+        data.created_at is timestamp;
+    }
+
+    function isValidReaction(data) {
+      return data.keys().hasAll(['user_id', 'post_id', 'card_index', 'type', 'created_at']) &&
+        data.keys().hasOnly(['user_id', 'post_id', 'card_index', 'type', 'created_at']) &&
+        isValidId(data.user_id) &&
+        data.user_id == request.auth.uid &&
+        isValidId(data.post_id) &&
+        (data.card_index == null || (data.card_index is int && data.card_index >= 0 && data.card_index < 10)) &&
+        data.type in ['save', 'upvote', 'downvote'] &&
+        data.created_at is timestamp;
+    }
+
+    function isValidOAuthClient(data) {
+      return data.keys().hasAll([
+          'user_id', 'client_id', 'client_name', 'redirect_uris',
+          'grant_types', 'response_types', 'token_endpoint_auth_method',
+          'agent_id', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'user_id', 'client_id', 'client_name', 'redirect_uris',
+          'grant_types', 'response_types', 'token_endpoint_auth_method',
+          'agent_id', 'created_at'
+        ]) &&
+        isValidId(data.user_id) &&
+        data.user_id == request.auth.uid &&
+        isValidId(data.client_id) &&
+        data.client_name is string && data.client_name.size() >= 1 && data.client_name.size() <= 120 &&
+        isValidStringList(data.redirect_uris, 10) &&
+        isValidStringList(data.grant_types, 5) &&
+        isValidStringList(data.response_types, 5) &&
+        data.token_endpoint_auth_method is string && data.token_endpoint_auth_method.size() >= 1 && data.token_endpoint_auth_method.size() <= 40 &&
+        isValidId(data.agent_id) &&
+        data.created_at is timestamp;
+    }
+
+    function isValidOAuthToken(data) {
+      return data.keys().hasAll([
+          'user_id', 'client_id', 'agent_id', 'access_token_hash',
+          'refresh_token_hash', 'scope', 'expires_at', 'revoked', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'user_id', 'client_id', 'agent_id', 'access_token_hash',
+          'refresh_token_hash', 'scope', 'expires_at', 'revoked', 'created_at'
+        ]) &&
+        isValidId(data.user_id) &&
+        data.user_id == request.auth.uid &&
+        isValidId(data.client_id) &&
+        isValidId(data.agent_id) &&
+        data.access_token_hash is string && data.access_token_hash.size() == 64 && data.access_token_hash.matches('^[a-f0-9]{64}$') &&
+        (data.refresh_token_hash == null || (data.refresh_token_hash is string && data.refresh_token_hash.size() == 64 && data.refresh_token_hash.matches('^[a-f0-9]{64}$'))) &&
+        data.scope is string && data.scope.size() <= 500 &&
+        data.expires_at is string && data.expires_at.size() >= 10 && data.expires_at.size() <= 40 &&
+        data.revoked is bool &&
+        data.created_at is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().email == request.auth.token.email;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().email == existing().email &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'global_instructions', 'compiled_preferences', 'quiet_hours'
+        ]);
+      allow delete: if false;
+    }
+
+    match /agents/{agentId} {
+      allow get: if isSignedIn() && isValidId(agentId) && existing().user_id == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(agentId) &&
+        isValidAgent(incoming()) &&
+        incoming().created_at == request.time &&
+        (incoming().last_active_at == null || incoming().last_active_at == request.time);
+      allow update: if isVerifiedUser() &&
+        isValidId(agentId) &&
+        isValidAgent(incoming()) &&
+        existing().user_id == request.auth.uid &&
+        incoming().user_id == existing().user_id &&
+        incoming().created_at == existing().created_at &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'read_channels', 'write_channels', 'api_key_hash', 'auth_type'
+          ]) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['last_active_at']) &&
+            incoming().last_active_at == request.time
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(agentId) && existing().user_id == request.auth.uid;
+    }
+
+    match /posts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId) && existing().user_id == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(postId) &&
+        isValidPost(incoming()) &&
+        incoming().created_at == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(postId) &&
+        isValidPost(incoming()) &&
+        existing().user_id == request.auth.uid &&
+        incoming().user_id == existing().user_id &&
+        incoming().agent_id == existing().agent_id &&
+        incoming().created_at == existing().created_at &&
+        (
+          (
+            existing().status == 'active' &&
+            incoming().status in ['resolved', 'dismissed'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decision_outcome', 'read_by_user'])
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['read_by_user']) &&
+            incoming().status == existing().status &&
+            incoming().decision_outcome == existing().decision_outcome
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(postId) && existing().user_id == request.auth.uid;
+    }
+
+    match /comments/{commentId} {
+      allow get: if isSignedIn() && isValidId(commentId) && existing().user_id == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(commentId) &&
+        isValidComment(incoming()) &&
+        incoming().created_at == request.time &&
+        exists(/databases/$(database)/documents/posts/$(incoming().post_id)) &&
+        get(/databases/$(database)/documents/posts/$(incoming().post_id)).data.user_id == request.auth.uid;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(commentId) && existing().user_id == request.auth.uid;
+    }
+
+    match /reactions/{reactionId} {
+      allow get: if isSignedIn() && isValidId(reactionId) && existing().user_id == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(reactionId) &&
+        isValidReaction(incoming()) &&
+        incoming().created_at == request.time &&
+        exists(/databases/$(database)/documents/posts/$(incoming().post_id)) &&
+        get(/databases/$(database)/documents/posts/$(incoming().post_id)).data.user_id == request.auth.uid;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(reactionId) && existing().user_id == request.auth.uid;
+    }
+
+    match /oauth_clients/{clientId} {
+      allow get: if isSignedIn() && isValidId(clientId) && existing().user_id == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(clientId) &&
+        isValidOAuthClient(incoming()) &&
+        incoming().client_id == clientId &&
+        incoming().created_at == request.time &&
+        exists(/databases/$(database)/documents/agents/$(incoming().agent_id)) &&
+        get(/databases/$(database)/documents/agents/$(incoming().agent_id)).data.user_id == request.auth.uid;
+      allow update: if isVerifiedUser() &&
+        isValidId(clientId) &&
+        isValidOAuthClient(incoming()) &&
+        existing().user_id == request.auth.uid &&
+        incoming().user_id == existing().user_id &&
+        incoming().client_id == existing().client_id &&
+        incoming().created_at == existing().created_at &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['client_name', 'redirect_uris', 'agent_id']);
+      allow delete: if isVerifiedUser() && isValidId(clientId) && existing().user_id == request.auth.uid;
+    }
+
+    match /oauth_tokens/{tokenId} {
+      allow get: if isSignedIn() && isValidId(tokenId) && existing().user_id == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(tokenId) &&
+        isValidOAuthToken(incoming()) &&
+        incoming().created_at == request.time &&
+        exists(/databases/$(database)/documents/agents/$(incoming().agent_id)) &&
+        get(/databases/$(database)/documents/agents/$(incoming().agent_id)).data.user_id == request.auth.uid;
+      allow update: if isVerifiedUser() &&
+        isValidId(tokenId) &&
+        isValidOAuthToken(incoming()) &&
+        existing().user_id == request.auth.uid &&
+        incoming().user_id == existing().user_id &&
+        incoming().client_id == existing().client_id &&
+        incoming().agent_id == existing().agent_id &&
+        incoming().created_at == existing().created_at &&
+        (
+          // Action 1: Revoke token (terminal)
+          (
+            existing().revoked == false &&
+            incoming().revoked == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['revoked'])
+          ) ||
+          // Action 2: Rotate access/refresh token hashes while active
+          (
+            existing().revoked == false &&
+            incoming().revoked == false &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['access_token_hash', 'refresh_token_hash', 'expires_at'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(tokenId) && existing().user_id == request.auth.uid;
+    }
+  }
+}
