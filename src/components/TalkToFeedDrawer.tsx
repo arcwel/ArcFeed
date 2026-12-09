@@ -245,7 +245,7 @@ export const TalkToFeedDrawer: React.FC<TalkToFeedDrawerProps> = ({
         <div
           role="dialog"
           aria-label="Talk to Feed voice assistant"
-          className={`fixed inset-x-0 bottom-0 z-50 mx-auto w-full overflow-hidden border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl pb-safe sm:inset-x-auto sm:bottom-22 sm:right-6 sm:w-[390px] sm:border ${
+          className={`fixed inset-x-0 bottom-0 z-50 mx-auto w-full overflow-hidden border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl pb-safe sm:inset-x-auto sm:bottom-[9.5rem] sm:right-6 sm:w-[390px] sm:border lg:bottom-22 ${
             isBento ? 'rounded-t-3xl sm:rounded-[22px]' : 'rounded-t-xl sm:rounded-xl'
           }`}
           style={{ boxShadow: '0 24px 60px rgba(0, 0, 0, 0.72)' }}

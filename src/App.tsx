@@ -282,39 +282,6 @@ function ArcFeedShell() {
     { id: 'preferences', label: 'Settings', icon: SettingsIcon },
   ] as const;
 
-  const compactLayoutSwitch = (
-    <div
-      className={`inline-grid grid-cols-2 gap-0.5 border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5 ${
-        isBento ? 'rounded-full' : 'rounded-lg'
-      }`}
-      role="group"
-      aria-label="Switch layout"
-    >
-      <button
-        type="button"
-        onClick={() => setUiLayout('bento_spatial')}
-        className={`min-h-[28px] px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-          isBento
-            ? 'rounded-full bg-[var(--accent)] text-white'
-            : 'rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-        }`}
-      >
-        Bento
-      </button>
-      <button
-        type="button"
-        onClick={() => setUiLayout('studio_slate')}
-        className={`min-h-[28px] px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-          !isBento
-            ? 'rounded-md bg-[var(--accent)] text-white'
-            : 'rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-        }`}
-      >
-        Slate
-      </button>
-    </div>
-  );
-
   // Connected Agents right-rail panel adapts completely between Bento Spatial and Studio Slate
   const connectedAgentsCard = isBento ? (
     <div className="space-y-4">
@@ -818,7 +785,6 @@ function ArcFeedShell() {
               </button>
 
               <div className="flex items-center gap-2">
-                {compactLayoutSwitch}
                 <button
                   type="button"
                   onClick={() => setActiveTab(activeTab === 'preferences' ? 'feed' : 'preferences')}
@@ -829,7 +795,7 @@ function ArcFeedShell() {
                   }`}
                   aria-label="Settings and Preferences"
                 >
-                  <SettingsIcon className="h-4 w-4" active={activeTab === 'preferences'} />
+                  <SettingsIcon className="h-4.5 w-4.5" active={activeTab === 'preferences'} />
                 </button>
               </div>
             </div>
@@ -839,7 +805,7 @@ function ArcFeedShell() {
           <div className="mx-auto w-full max-w-[1380px] px-3.5 pb-32 pt-4 sm:px-6 lg:grid lg:grid-cols-12 lg:items-start lg:gap-6 lg:pb-12 lg:pt-6">
             {/* BENTO LEFT RAIL: Clean borderless floating navigation (matches Bento Spatial #5) */}
             <aside className="sticky top-6 hidden space-y-5 lg:col-span-3 lg:block">
-              <div className="flex items-center justify-between gap-2 px-2">
+              <div className="flex items-center px-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -851,7 +817,6 @@ function ArcFeedShell() {
                 >
                   <ArcFeedWordmark variant="full" size="md" />
                 </button>
-                {compactLayoutSwitch}
               </div>
 
               <nav className="space-y-1" aria-label="Primary navigation">
@@ -1124,7 +1089,7 @@ function ArcFeedShell() {
                     }`}
                   >
                     <div className="relative">
-                      <Icon className="h-4.5 w-4.5" active={active} />
+                      <Icon className="h-5 w-5" active={active} />
                       {'badge' in tab && tab.badge > 0 && (
                         <span className="absolute -right-2.5 -top-1 rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold leading-3.5 tabular-nums text-white">
                           {tab.badge}
@@ -1183,10 +1148,8 @@ function ArcFeedShell() {
                 </div>
               )}
 
-              {/* Right: Quick Layout Switcher + Settings + Account */}
+              {/* Right: Settings + Account */}
               <div className="flex shrink-0 items-center gap-2">
-                {compactLayoutSwitch}
-
                 <button
                   type="button"
                   onClick={() => setActiveTab(activeTab === 'preferences' ? 'feed' : 'preferences')}
@@ -1197,7 +1160,7 @@ function ArcFeedShell() {
                   }`}
                   aria-label="Settings"
                 >
-                  <SettingsIcon className="h-4 w-4" active={activeTab === 'preferences'} />
+                  <SettingsIcon className="h-4.5 w-4.5" active={activeTab === 'preferences'} />
                 </button>
 
                 <div className="hidden items-center gap-2 border-l border-[var(--border-subtle)] pl-2.5 lg:flex">

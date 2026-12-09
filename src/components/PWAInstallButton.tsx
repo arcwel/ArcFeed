@@ -89,7 +89,7 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div
       role="status"
-      className="fixed bottom-20 left-4 z-50 flex items-center gap-2 rounded-xl border border-[#F59E0B]/60 bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] shadow-lg lg:bottom-4"
+      className="fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom))] left-4 z-50 flex items-center gap-2 rounded-xl border border-[#F59E0B]/60 bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] shadow-lg lg:bottom-4"
     >
       <WifiOff className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
       <span>Offline mode — showing cached feed</span>

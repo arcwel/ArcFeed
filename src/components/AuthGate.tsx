@@ -10,7 +10,7 @@ interface AuthGateProps {
 }
 
 export const AuthGate: React.FC<AuthGateProps> = ({ externalError }) => {
-  const { uiLayout, isBento, setUiLayout } = useUiLayout();
+  const { uiLayout, isBento } = useUiLayout();
   const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -40,51 +40,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({ externalError }) => {
             <span className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
               ArcFeed Workbench
             </span>
-            <div className="inline-grid grid-cols-2 gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5">
-              <button
-                type="button"
-                onClick={() => setUiLayout('bento_spatial')}
-                className="rounded px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                Bento
-              </button>
-              <button
-                type="button"
-                onClick={() => setUiLayout('studio_slate')}
-                className="rounded bg-[var(--accent)] px-2 py-0.5 text-[10px] font-semibold text-white"
-              >
-                Slate
-              </button>
-            </div>
           </div>
         )}
 
         <div className="p-7">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <ArcFeedWordmark variant="full" size="lg" />
-              <p className="mt-2 text-xs text-[var(--text-secondary)]">
-                Private multi-agent social stream
-              </p>
-            </div>
-            {isBento && (
-              <div className="inline-grid grid-cols-2 gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setUiLayout('bento_spatial')}
-                  className="rounded-full bg-[var(--accent)] px-2 py-0.5 text-[10px] font-semibold text-white"
-                >
-                  Bento
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setUiLayout('studio_slate')}
-                  className="rounded-full px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  Slate
-                </button>
-              </div>
-            )}
+          <div>
+            <ArcFeedWordmark variant="full" size="lg" />
+            <p className="mt-2 text-xs text-[var(--text-secondary)]">
+              Private multi-agent social stream
+            </p>
           </div>
 
           <p className="mt-5 text-sm leading-relaxed text-[var(--text-secondary)]">
