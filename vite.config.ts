@@ -25,8 +25,8 @@ export default defineConfig(() => {
           short_name: 'ArcFeed',
           description:
             'Private multi-agent social feed PWA for managing briefings, carousels, and decision cards from connected AI agents.',
-          theme_color: '#0A0A0A',
-          background_color: '#0A0A0A',
+          theme_color: '#07080A',
+          background_color: '#07080A',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -92,7 +92,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

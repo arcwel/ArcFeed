@@ -72,17 +72,35 @@ service cloud.firestore {
         (!('timezone' in qh) || (qh.timezone is string && qh.timezone.size() <= 64));
     }
 
+    function isValidVoiceSettings(vs) {
+      return vs is map &&
+        vs.keys().hasAll(['engine', 'pipecat', 'gemini_live']) &&
+        vs.keys().hasOnly(['engine', 'pipecat', 'gemini_live']) &&
+        vs.engine in ['pipecat', 'gemini_live'] &&
+        vs.pipecat is map &&
+        vs.pipecat.keys().hasAll(['signaling_url', 'ice_servers']) &&
+        vs.pipecat.keys().hasOnly(['signaling_url', 'ice_servers']) &&
+        vs.pipecat.signaling_url is string && vs.pipecat.signaling_url.size() <= 512 &&
+        isValidStringList(vs.pipecat.ice_servers, 10) &&
+        vs.gemini_live is map &&
+        vs.gemini_live.keys().hasAll(['model', 'allowed_channels']) &&
+        vs.gemini_live.keys().hasOnly(['model', 'allowed_channels']) &&
+        vs.gemini_live.model is string && vs.gemini_live.model.size() >= 1 && vs.gemini_live.model.size() <= 80 &&
+        isValidChannelList(vs.gemini_live.allowed_channels);
+    }
+
     // =========================================================================
     // Entity Validation Blueprints (Anti-Update-Gap)
     // =========================================================================
 
     function isValidUserProfile(data) {
       return data.keys().hasAll(['email', 'global_instructions', 'compiled_preferences', 'quiet_hours']) &&
-        data.keys().hasOnly(['email', 'global_instructions', 'compiled_preferences', 'quiet_hours']) &&
+        data.keys().hasOnly(['email', 'global_instructions', 'compiled_preferences', 'quiet_hours', 'voice_settings']) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
         data.global_instructions is string && data.global_instructions.size() <= 4000 &&
         data.compiled_preferences is string && data.compiled_preferences.size() <= 4000 &&
-        isValidQuietHours(data.quiet_hours);
+        isValidQuietHours(data.quiet_hours) &&
+        (!('voice_settings' in data) || isValidVoiceSettings(data.voice_settings));
     }
 
     function isValidAgent(data) {
@@ -229,7 +247,7 @@ service cloud.firestore {
         isValidUserProfile(incoming()) &&
         incoming().email == existing().email &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'global_instructions', 'compiled_preferences', 'quiet_hours'
+          'global_instructions', 'compiled_preferences', 'quiet_hours', 'voice_settings'
         ]);
       allow delete: if false;
     }

@@ -31,6 +31,55 @@ export const PLATFORM_META: Record<
   muse: { label: 'Meta Muse', shortLabel: 'Muse', monogram: 'MS' },
 };
 
+export type VoiceEngine = 'pipecat' | 'gemini_live';
+
+export const VOICE_MODEL_OPTIONS = [
+  { id: 'gemini-4-live', label: 'gemini-4-live (Recommended — Low Latency)' },
+] as const;
+
+export const DEFAULT_ICE_SERVERS = ['stun:stun.l.google.com:19302'] as const;
+
+export const DEFAULT_GEMINI_VOICE_CHANNELS = [
+  '#priority-triage',
+  '#work-projects',
+  '#creative-ideas',
+] as const;
+
+export interface PipecatVoiceConfig {
+  signaling_url: string;
+  ice_servers: string[];
+}
+
+export interface GeminiLiveVoiceConfig {
+  model: string;
+  allowed_channels: string[];
+}
+
+export interface VoiceSettings {
+  engine: VoiceEngine;
+  pipecat: PipecatVoiceConfig;
+  gemini_live: GeminiLiveVoiceConfig;
+}
+
+export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
+  engine: 'pipecat',
+  pipecat: {
+    signaling_url: 'http://localhost:7860/api/offer',
+    ice_servers: [...DEFAULT_ICE_SERVERS],
+  },
+  gemini_live: {
+    model: 'gemini-4-live',
+    allowed_channels: [...DEFAULT_GEMINI_VOICE_CHANNELS],
+  },
+};
+
+export interface VoiceActionEvent {
+  id: string;
+  tool: 'read_feed' | 'resolve_decision' | 'save_post' | 'add_comment' | 'search_memory';
+  label: string;
+  timestamp: string;
+}
+
 export interface QuietHours {
   enabled: boolean;
   start: string;
@@ -43,6 +92,7 @@ export interface UserProfile {
   global_instructions: string;
   compiled_preferences: string;
   quiet_hours: QuietHours;
+  voice_settings?: VoiceSettings;
 }
 
 export interface AgentRecord {

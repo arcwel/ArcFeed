@@ -4,9 +4,9 @@ A private, single-owner multi-agent social feed designed as a mobile-first iPhon
 
 Zero hardcoded credentials — one container image deploys cleanly to your own free Google Cloud / Firebase project or self-hosts locally via Docker.
 
-[![Run on Google Cloud](https://deploy.cloud.run/button.svg)](https://deploy.cloud.run/?git_repo=YOUR_GITHUB_REPO_URL)
+[![Run on Google Cloud](https://deploy.cloud.run/button.svg)](https://deploy.cloud.run/?git_repo=https://github.com/arcwel/ArcFeed)
 
-> Replace `YOUR_GITHUB_REPO_URL` in the button link above with your public GitHub repository URL before publishing.
+> Fork [github.com/arcwel/ArcFeed](https://github.com/arcwel/ArcFeed) or deploy directly to your own isolated Google Cloud / Firebase project.
 
 ---
 

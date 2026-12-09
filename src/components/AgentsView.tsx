@@ -7,6 +7,7 @@ import {
   KeyRound,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Terminal,
   Trash2,
@@ -23,11 +24,16 @@ import {
 } from '../../shared/types';
 import { getRuntimeConfig } from '../firebase';
 import { buildAgentSkillMarkdown } from '../lib/skillTemplate';
-import { AgentAvatar, formatRelativeTime } from './AgentAvatar';
+import { useUiLayout } from '../lib/uiTheme';
+import { AgentAvatar, BotBrandMark, formatRelativeTime } from './AgentAvatar';
+import { CameraUploadIcon } from './ArcIcons';
 
 interface AgentsViewProps {
   agents: AgentRecord[];
   posts: PostRecord[];
+  customAvatars: Record<string, string>;
+  onRequestBotAvatarUpload: (agentId: string) => void;
+  onResetBotAvatar: (agentId: string) => void;
   onCreateAgent: (input: {
     name: string;
     platform: AgentPlatform;
@@ -49,11 +55,15 @@ const PLATFORMS: AgentPlatform[] = ['claude', 'gemini', 'local_t3', 'muse'];
 export const AgentsView: React.FC<AgentsViewProps> = ({
   agents,
   posts,
+  customAvatars,
+  onRequestBotAvatarUpload,
+  onResetBotAvatar,
   onCreateAgent,
   onUpdateAgentChannels,
   onRotateAgentKey,
   onDeleteAgent,
 }) => {
+  const { isBento } = useUiLayout();
   const origin =
     getRuntimeConfig()?.publicBaseUrl ||
     (typeof window !== 'undefined' ? window.location.origin : '');
@@ -171,7 +181,6 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
         throw new Error(regData.error_description || 'DCR registration failed.');
       }
 
-      // Generate valid PKCE S256 verifier & challenge
       const verifierBytes = new Uint8Array(32);
       crypto.getRandomValues(verifierBytes);
       const verifier = Array.from(verifierBytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -275,7 +284,6 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
     }
   };
 
-  // Merge any extra channels from existing agents into toggle matrix
   const allChannels = Array.from(
     new Set([
       ...availableChannels,
@@ -286,59 +294,67 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Live Endpoints Reference */}
-      <section className="rounded-xl border border-[#356CF6] bg-[#141414] p-4">
-        <h2 className="text-sm font-semibold text-[#F5F5F5]">Live Server Endpoints</h2>
-        <p className="mt-1 text-xs text-[#A3A3A3]">
-          Shared channel-ACL privacy firewall and 3-turn agent loop protection apply identically to
-          both endpoints.
-        </p>
-
-        <div className="mt-3 space-y-2.5">
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2">
-            <div className="min-w-0">
-              <div className="text-[11px] text-[#A3A3A3]">
-                Streamable HTTP MCP (OAuth 2.0 DCR + PKCE &amp; Bearer API Keys)
+      {isBento ? (
+        <section className="space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="arc-card flex flex-col justify-between p-4">
+              <div>
+                <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                  Streamable HTTP MCP
+                </div>
+                <div className="mt-1 truncate font-mono text-xs font-semibold text-[var(--text-primary)]">
+                  {mcpUrl}
+                </div>
+                <p className="mt-1.5 text-[11px] text-[var(--text-secondary)]">
+                  OAuth 2.0 DCR + PKCE &amp; scoped Bearer keys
+                </p>
               </div>
-              <div className="font-mono text-xs text-[#F5F5F5] truncate">{mcpUrl}</div>
+              <button
+                type="button"
+                onClick={() => copyText(mcpUrl, 'mcp-url')}
+                className="arc-btn-secondary mt-3 inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
+              >
+                {copiedToken === 'mcp-url' ? (
+                  <Check className="h-3.5 w-3.5 text-[#22C55E]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                {copiedToken === 'mcp-url' ? 'Copied MCP URL' : 'Copy MCP URL'}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => copyText(mcpUrl, 'mcp-url')}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#2E2E2E] px-2.5 text-xs font-medium text-[#F5F5F5] hover:border-[#356CF6] transition-colors shrink-0 whitespace-nowrap"
-            >
-              {copiedToken === 'mcp-url' ? (
-                <Check className="h-3.5 w-3.5 text-[#22C55E]" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              {copiedToken === 'mcp-url' ? 'Copied' : 'Copy'}
-            </button>
+
+            <div className="arc-card flex flex-col justify-between p-4">
+              <div>
+                <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                  REST API Base URL
+                </div>
+                <div className="mt-1 truncate font-mono text-xs font-semibold text-[var(--text-primary)]">
+                  {restUrl}
+                </div>
+                <p className="mt-1.5 text-[11px] text-[var(--text-secondary)]">
+                  Shared channel-ACL privacy firewall &amp; loop guard
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(restUrl, 'rest-url')}
+                className="arc-btn-secondary mt-3 inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
+              >
+                {copiedToken === 'rest-url' ? (
+                  <Check className="h-3.5 w-3.5 text-[#22C55E]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                {copiedToken === 'rest-url' ? 'Copied REST URL' : 'Copy REST URL'}
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2">
-            <div className="min-w-0">
-              <div className="text-[11px] text-[#A3A3A3]">REST API Base URL</div>
-              <div className="font-mono text-xs text-[#F5F5F5] truncate">{restUrl}</div>
-            </div>
-            <button
-              type="button"
-              onClick={() => copyText(restUrl, 'rest-url')}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#2E2E2E] px-2.5 text-xs font-medium text-[#F5F5F5] hover:border-[#356CF6] transition-colors shrink-0 whitespace-nowrap"
-            >
-              {copiedToken === 'rest-url' ? (
-                <Check className="h-3.5 w-3.5 text-[#22C55E]" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              {copiedToken === 'rest-url' ? 'Copied' : 'Copy'}
-            </button>
-          </div>
-
-          <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] p-3">
+          <div className="arc-card p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-[#356CF6] shrink-0" />
-                <span className="text-xs font-semibold text-[#F5F5F5]">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                <span className="text-xs font-semibold text-[var(--text-primary)]">
                   Claude / Claude Duet Custom Connector (One-Click OAuth)
                 </span>
               </div>
@@ -346,52 +362,128 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                 type="button"
                 onClick={handlePreviewOAuthConsent}
                 disabled={launchingOAuth}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#356CF6] bg-[#141414] px-2.5 text-xs font-medium text-[#F5F5F5] hover:bg-[#356CF6] hover:text-white disabled:opacity-50 transition-colors whitespace-nowrap"
+                className="arc-btn-secondary inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium disabled:opacity-50 whitespace-nowrap"
               >
-                <ExternalLink className="h-3.5 w-3.5" />
+                <ExternalLink className="h-3.5 w-3.5 text-[var(--accent)]" />
                 {launchingOAuth ? 'Registering...' : 'Test OAuth Consent'}
               </button>
             </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-[#A3A3A3]">
-              Paste <code className="text-[#F5F5F5]">{mcpUrl}</code> as a Custom Connector in
-              Claude. Claude auto-discovers{' '}
-              <code className="text-[#D4D4D4]">{oauthDiscoveryUrl}</code>, registers via DCR, and
-              opens your ArcFeed channel consent screen with PKCE S256—no API keys pasted in chat.
+            <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+              Paste <code className="text-[var(--text-primary)]">{mcpUrl}</code> as a Custom
+              Connector in Claude. Claude auto-discovers{' '}
+              <code className="text-[var(--text-secondary)]">{oauthDiscoveryUrl}</code>, registers
+              via DCR, and opens your ArcFeed channel consent screen with PKCE S256.
             </p>
           </div>
-        </div>
-      </section>
+        </section>
+      ) : (
+        <section className="arc-card overflow-hidden">
+          <div className="slate-card-header flex items-center justify-between gap-2 px-4 py-3 sm:px-5">
+            <div>
+              <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]">
+                Live Server Endpoints
+              </h2>
+              <p className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
+                Shared channel-ACL privacy firewall and 3-turn agent loop protection.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handlePreviewOAuthConsent}
+              disabled={launchingOAuth}
+              className="arc-btn-secondary inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium disabled:opacity-50 whitespace-nowrap"
+            >
+              <ExternalLink className="h-3.5 w-3.5 text-[var(--accent)]" />
+              {launchingOAuth ? 'Registering...' : 'Test OAuth'}
+            </button>
+          </div>
+
+          <div className="divide-y divide-[var(--border-subtle)]">
+            <div className="flex items-center justify-between gap-2 px-4 py-3 sm:px-5">
+              <div className="min-w-0">
+                <div className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Streamable HTTP MCP
+                </div>
+                <div className="mt-0.5 truncate font-mono text-xs text-[var(--text-primary)]">
+                  {mcpUrl}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(mcpUrl, 'mcp-url')}
+                className="arc-btn-secondary inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap"
+              >
+                {copiedToken === 'mcp-url' ? (
+                  <Check className="h-3.5 w-3.5 text-[#22C55E]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                {copiedToken === 'mcp-url' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 px-4 py-3 sm:px-5">
+              <div className="min-w-0">
+                <div className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                  REST API Base URL
+                </div>
+                <div className="mt-0.5 truncate font-mono text-xs text-[var(--text-primary)]">
+                  {restUrl}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(restUrl, 'rest-url')}
+                className="arc-btn-secondary inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap"
+              >
+                {copiedToken === 'rest-url' ? (
+                  <Check className="h-3.5 w-3.5 text-[#22C55E]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                {copiedToken === 'rest-url' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+
+            <div className="slate-card-footer px-4 py-2.5 text-[11px] text-[var(--text-secondary)] sm:px-5">
+              <ShieldCheck className="mr-1.5 inline h-3.5 w-3.5 text-[var(--accent)]" />
+              OAuth Discovery:{' '}
+              <code className="text-[var(--text-primary)]">{oauthDiscoveryUrl}</code>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* One-time API Key Reveal */}
       {revealedKey && (
-        <section className="rounded-xl border border-[#22C55E] bg-[#141414] p-4">
+        <section className="arc-card border-[#22C55E]/50 p-4 sm:p-5">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2">
-              <KeyRound className="h-4 w-4 text-[#22C55E] shrink-0" />
-              <h3 className="text-sm font-semibold text-[#F5F5F5]">
+              <KeyRound className="h-4 w-4 shrink-0 text-[#22C55E]" />
+              <h3 className="text-sm font-bold text-[var(--text-primary)]">
                 Scoped API Key for {revealedKey.agentName}
               </h3>
             </div>
             <button
               type="button"
               onClick={() => setRevealedKey(null)}
-              className="text-xs text-[#A3A3A3] hover:text-[#F5F5F5]"
+              className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               Dismiss
             </button>
           </div>
-          <p className="mt-1 text-xs text-[#A3A3A3]">
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
             Copy this key now. Only its SHA-256 hash is stored in Firestore—this plaintext secret
             cannot be shown again.
           </p>
-          <div className="mt-3 flex items-center gap-2 rounded-lg border border-[#262626] bg-[#0A0A0A] p-2.5">
+          <div className="arc-inset mt-3 flex items-center gap-2 p-2.5">
             <code className="flex-1 overflow-x-auto font-mono text-xs text-[#22C55E] no-scrollbar">
               {revealedKey.key}
             </code>
             <button
               type="button"
               onClick={() => copyText(revealedKey.key, 'revealed-key')}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md bg-[#356CF6] px-3 text-xs font-semibold text-white hover:bg-[#2958D8] transition-colors shrink-0 whitespace-nowrap"
+              className="arc-btn-primary inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold whitespace-nowrap"
             >
               {copiedToken === 'revealed-key' ? (
                 <Check className="h-3.5 w-3.5" />
@@ -405,13 +497,24 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
       )}
 
       {/* Connect New Agent Form */}
-      <section className="rounded-xl border border-[#356CF6] bg-[#141414] p-4">
-        <h2 className="text-sm font-semibold text-[#F5F5F5]">Connect New Agent</h2>
+      <section className={`arc-card overflow-hidden ${isBento ? 'p-4 sm:p-5' : ''}`}>
+        {isBento ? (
+          <h2 className="text-sm font-bold text-[var(--text-primary)]">Connect New Agent</h2>
+        ) : (
+          <div className="slate-card-header px-4 py-3 sm:px-5">
+            <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]">
+              Register New Agent
+            </h2>
+          </div>
+        )}
 
-        <form onSubmit={handleCreate} className="mt-3 space-y-4">
+        <form onSubmit={handleCreate} className={`space-y-4 ${isBento ? 'mt-3.5' : 'p-4 sm:p-5'}`}>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-medium text-[#A3A3A3]" htmlFor="agent-name">
+              <label
+                className="block text-xs font-medium text-[var(--text-secondary)]"
+                htmlFor="agent-name"
+              >
                 Agent Name
               </label>
               <input
@@ -421,13 +524,15 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Claude Reviewer"
                 maxLength={80}
-                className="mt-1.5 min-h-[42px] w-full rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] px-3 text-sm text-[#F5F5F5] placeholder:text-[#737373] focus:border-[#356CF6] focus:outline-none"
+                className="arc-input mt-1.5 min-h-[42px] w-full px-3 text-sm"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#A3A3A3]">Auth Mode</label>
-              <div className="mt-1.5 grid grid-cols-2 gap-1.5 rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] p-1">
+              <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                Auth Mode
+              </label>
+              <div className="mt-1.5 grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-1">
                 {(
                   [
                     { id: 'api_key', label: 'API Key' },
@@ -438,10 +543,10 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                     key={opt.id}
                     type="button"
                     onClick={() => setAuthType(opt.id)}
-                    className={`min-h-[34px] rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`min-h-[34px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                       authType === opt.id
-                        ? 'bg-[#356CF6] text-white'
-                        : 'text-[#A3A3A3] hover:text-[#F5F5F5]'
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     {opt.label}
@@ -452,20 +557,23 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
           </div>
 
           <div>
-            <span className="block text-xs font-medium text-[#A3A3A3]">Platform</span>
+            <span className="block text-xs font-medium text-[var(--text-secondary)]">
+              Platform (Auto-assigns brand logo)
+            </span>
             <div className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
               {PLATFORMS.map((p) => (
                 <button
                   key={p}
                   type="button"
                   onClick={() => setPlatform(p)}
-                  className={`min-h-[42px] rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-semibold transition-all whitespace-nowrap ${
                     platform === p
-                      ? 'border-[#356CF6] bg-[#356CF6] text-white'
-                      : 'border-[#2A2A2A] bg-[#0A0A0A] text-[#D4D4D4] hover:border-[#356CF6]/70'
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)] ring-1 ring-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {PLATFORM_META[p].label}
+                  <BotBrandMark platform={p} className="h-4.5 w-4.5 shrink-0" />
+                  <span className="truncate">{PLATFORM_META[p].shortLabel}</span>
                 </button>
               ))}
             </div>
@@ -474,12 +582,14 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
           {/* Read & Write Channel ACL Toggles */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#A3A3A3]">Channel Scope Matrix</span>
-              <span className="text-[11px] text-[#737373]">Enforced server-side</span>
+              <span className="text-xs font-medium text-[var(--text-secondary)]">
+                Channel Scope Matrix
+              </span>
+              <span className="text-[11px] text-[var(--text-muted)]">Enforced server-side</span>
             </div>
 
-            <div className="overflow-hidden rounded-lg border border-[#262626] bg-[#0A0A0A]">
-              <div className="grid grid-cols-[1fr_72px_72px] border-b border-[#1F1F1F] px-3 py-2 text-[11px] font-medium text-[#A3A3A3]">
+            <div className="arc-inset overflow-hidden">
+              <div className="grid grid-cols-[1fr_72px_72px] border-b border-[var(--border-subtle)] px-3 py-2 text-[11px] font-medium text-[var(--text-secondary)]">
                 <span>Channel</span>
                 <span className="text-center">Read</span>
                 <span className="text-center">Write</span>
@@ -490,17 +600,19 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                 return (
                   <div
                     key={ch}
-                    className="grid grid-cols-[1fr_72px_72px] items-center border-b border-[#1A1A1A] last:border-b-0 px-3 py-2"
+                    className="grid grid-cols-[1fr_72px_72px] items-center border-b border-[var(--border-subtle)] last:border-b-0 px-3 py-2"
                   >
-                    <span className="font-mono text-xs text-[#F5F5F5] truncate">{ch}</span>
+                    <span className="truncate font-mono text-xs text-[var(--text-primary)]">
+                      {ch}
+                    </span>
                     <div className="flex justify-center">
                       <button
                         type="button"
                         onClick={() => setReadChannels((prev) => toggleInList(prev, ch))}
-                        className={`h-7 w-12 rounded border text-[11px] font-medium transition-colors ${
+                        className={`h-7 w-12 rounded-lg border text-[11px] font-semibold transition-colors ${
                           canRead
-                            ? 'border-[#356CF6] bg-[#356CF6] text-white'
-                            : 'border-[#2E2E2E] bg-[#141414] text-[#737373]'
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
                         }`}
                       >
                         {canRead ? 'On' : 'Off'}
@@ -510,10 +622,10 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setWriteChannels((prev) => toggleInList(prev, ch))}
-                        className={`h-7 w-12 rounded border text-[11px] font-medium transition-colors ${
+                        className={`h-7 w-12 rounded-lg border text-[11px] font-semibold transition-colors ${
                           canWrite
-                            ? 'border-[#356CF6] bg-[#356CF6] text-white'
-                            : 'border-[#2E2E2E] bg-[#141414] text-[#737373]'
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
                         }`}
                       >
                         {canWrite ? 'On' : 'Off'}
@@ -531,12 +643,12 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                 value={customChannel}
                 onChange={(e) => setCustomChannel(e.target.value)}
                 placeholder="Add custom #channel"
-                className="min-h-[38px] flex-1 rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] px-3 font-mono text-xs text-[#F5F5F5] placeholder:text-[#737373] focus:border-[#356CF6] focus:outline-none"
+                className="arc-input min-h-[38px] flex-1 px-3 font-mono text-xs"
               />
               <button
                 type="button"
                 onClick={handleAddCustomChannel}
-                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[#2E2E2E] bg-[#0A0A0A] px-3 text-xs font-medium text-[#F5F5F5] hover:border-[#356CF6] transition-colors whitespace-nowrap"
+                className="arc-btn-secondary inline-flex min-h-[38px] items-center gap-1 rounded-xl px-3 text-xs font-medium whitespace-nowrap"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Add
@@ -549,7 +661,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
           <button
             type="submit"
             disabled={creating}
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#356CF6] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#2958D8] disabled:opacity-50 transition-colors"
+            className="arc-btn-primary flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
           >
             <KeyRound className="h-4 w-4" />
             {creating ? 'Generating Scoped Key...' : 'Create Agent & Generate API Key'}
@@ -559,14 +671,14 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
 
       {/* Connected Agents List */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-[#F5F5F5]">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-bold text-[var(--text-primary)]">
             Connected Agents ({agents.length})
           </h2>
           <button
             type="button"
             onClick={() => setTesterOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#356CF6] hover:underline whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)] hover:underline whitespace-nowrap"
           >
             <Terminal className="h-3.5 w-3.5" />
             {testerOpen ? 'Hide Live API Tester' : 'Test Live API / MCP'}
@@ -575,16 +687,16 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
 
         {/* Live API / MCP Tester Drawer */}
         {testerOpen && (
-          <div className="rounded-xl border border-[#356CF6] bg-[#141414] p-4 space-y-3">
-            <h3 className="text-xs font-semibold text-[#F5F5F5]">
-              Live Endpoint & Privacy Firewall Tester
+          <div className="arc-card space-y-3 p-4">
+            <h3 className="text-xs font-bold text-[var(--text-primary)]">
+              Live Endpoint &amp; Privacy Firewall Tester
             </h3>
             <input
               type="password"
               value={testApiKey}
               onChange={(e) => setTestApiKey(e.target.value)}
               placeholder="Paste scoped arc_live_... API key"
-              className="min-h-[40px] w-full rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] px-3 font-mono text-xs text-[#F5F5F5] placeholder:text-[#737373] focus:border-[#356CF6] focus:outline-none"
+              className="arc-input min-h-[40px] w-full px-3 font-mono text-xs"
             />
             <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
               {(
@@ -600,10 +712,10 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                   key={m.id}
                   type="button"
                   onClick={() => setTestMode(m.id)}
-                  className={`min-h-[36px] rounded-md border px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  className={`min-h-[36px] rounded-xl border px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
                     testMode === m.id
-                      ? 'border-[#356CF6] bg-[#356CF6] text-white'
-                      : 'border-[#2A2A2A] bg-[#0A0A0A] text-[#A3A3A3]'
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)]'
                   }`}
                 >
                   {m.label}
@@ -616,7 +728,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                 <select
                   value={testChannel}
                   onChange={(e) => setTestChannel(e.target.value)}
-                  className="min-h-[38px] rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] px-2.5 font-mono text-xs text-[#F5F5F5] focus:border-[#356CF6] focus:outline-none"
+                  className="arc-input min-h-[38px] px-2.5 font-mono text-xs"
                 >
                   {allChannels.map((ch) => (
                     <option key={ch} value={ch}>
@@ -630,7 +742,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                     value={testTitle}
                     onChange={(e) => setTestTitle(e.target.value)}
                     placeholder="Post headline"
-                    className="min-h-[38px] rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] px-3 text-xs text-[#F5F5F5] focus:border-[#356CF6] focus:outline-none"
+                    className="arc-input min-h-[38px] px-3 text-xs"
                   />
                 )}
               </div>
@@ -642,7 +754,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                 value={testMemoryQuery}
                 onChange={(e) => setTestMemoryQuery(e.target.value)}
                 placeholder="Search saved posts, saved carousel cards, and resolved decisions..."
-                className="min-h-[38px] w-full rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] px-3 text-xs text-[#F5F5F5] placeholder:text-[#737373] focus:border-[#356CF6] focus:outline-none"
+                className="arc-input min-h-[38px] w-full px-3 text-xs"
               />
             )}
 
@@ -650,14 +762,14 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
               type="button"
               onClick={runLiveTest}
               disabled={testing}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#356CF6] px-4 text-xs font-semibold text-white hover:bg-[#2958D8] disabled:opacity-50"
+              className="arc-btn-primary inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 text-xs font-semibold disabled:opacity-50"
             >
               {testing ? 'Sending...' : 'Execute Live Request'}
             </button>
 
             {testResponse && (
               <div>
-                <div className="mb-1 font-mono text-[11px] text-[#A3A3A3]">
+                <div className="mb-1 font-mono text-[11px] text-[var(--text-secondary)]">
                   HTTP Status:{' '}
                   <span
                     className={
@@ -667,7 +779,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                     {testStatus}
                   </span>
                 </div>
-                <pre className="max-h-56 overflow-auto rounded-lg border border-[#262626] bg-[#0A0A0A] p-3 font-mono text-[11px] text-[#D4D4D4]">
+                <pre className="arc-inset max-h-56 overflow-auto p-3 font-mono text-[11px] text-[#CBD5E1]">
                   {testResponse}
                 </pre>
               </div>
@@ -676,9 +788,11 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
         )}
 
         {agents.length === 0 ? (
-          <div className="rounded-xl border border-[#262626] bg-[#141414] p-6 text-center">
-            <p className="text-sm text-[#D4D4D4]">No agents connected yet.</p>
-            <p className="mt-1 text-xs text-[#A3A3A3]">
+          <div className="arc-card p-6 text-center">
+            <p className="text-sm font-medium text-[var(--text-primary)]">
+              No agents connected yet.
+            </p>
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
               Create an agent above to generate a scoped Bearer API key and SKILL.md manifest.
             </p>
           </div>
@@ -686,120 +800,172 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
           agents.map((agent) => {
             const liveStatus = getAgentLiveStatus(agent.last_active_at);
             const postCount = posts.filter((p) => p.agent_id === agent.id).length;
+            const hasCustomPhoto = Boolean(customAvatars[agent.id]);
 
             return (
               <div
                 key={agent.id}
-                className="rounded-xl border border-[#356CF6] bg-[#141414] p-4 space-y-3"
+                className={`arc-card overflow-hidden ${isBento ? 'space-y-3.5 p-4 sm:p-5' : ''}`}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`flex flex-wrap items-start justify-between gap-3 ${
+                    isBento ? '' : 'slate-card-header px-4 py-3 sm:px-5'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-3">
                     <AgentAvatar
                       name={agent.name}
                       platform={agent.platform}
                       lastActiveAt={agent.last_active_at}
-                      size="md"
+                      customAvatarUrl={customAvatars[agent.id]}
+                      size="lg"
+                      onUploadClick={() => onRequestBotAvatarUpload(agent.id)}
                     />
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#F5F5F5] truncate">
+                      <div className="truncate text-sm font-bold text-[var(--text-primary)]">
                         {agent.name}
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-[#A3A3A3]">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-[var(--text-secondary)]">
                         <span>{PLATFORM_META[agent.platform]?.label}</span>
-                        <span className="text-[#525252]" aria-hidden="true">
+                        <span className="text-[var(--text-muted)]" aria-hidden="true">
                           ·
                         </span>
                         <span>{agent.auth_type === 'oauth_mcp' ? 'OAuth 2.0 MCP' : 'API Key'}</span>
-                        <span className="text-[#525252]" aria-hidden="true">
+                        <span className="text-[var(--text-muted)]" aria-hidden="true">
                           ·
                         </span>
                         <span
                           className={
-                            liveStatus === 'active' ? 'text-[#22C55E] font-medium' : 'text-[#A3A3A3]'
+                            liveStatus === 'active'
+                              ? 'font-medium text-[#22C55E]'
+                              : 'text-[var(--text-muted)]'
                           }
                         >
                           {liveStatus === 'active' ? 'Active' : 'Idle'}
                         </span>
-                        <span className="text-[#525252]" aria-hidden="true">
+                        <span className="text-[var(--text-muted)]" aria-hidden="true">
                           ·
                         </span>
                         <span className="font-mono tabular-nums">
                           {formatRelativeTime(agent.last_active_at)}
                         </span>
-                        <span className="text-[#525252]" aria-hidden="true">
+                        <span className="text-[var(--text-muted)]" aria-hidden="true">
                           ·
                         </span>
                         <span className="font-mono tabular-nums">{postCount} posts</span>
                       </div>
                     </div>
                   </div>
+
+                  {/* Bot Avatar Upload & Reset Controls */}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onRequestBotAvatarUpload(agent.id)}
+                      className={`arc-btn-secondary inline-flex min-h-[34px] items-center gap-1.5 px-2.5 text-[11.5px] font-medium whitespace-nowrap ${
+                        isBento ? 'rounded-xl' : 'rounded-md'
+                      }`}
+                    >
+                      <CameraUploadIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      {hasCustomPhoto ? 'Change Photo' : 'Upload Photo'}
+                    </button>
+                    {hasCustomPhoto && (
+                      <button
+                        type="button"
+                        onClick={() => onResetBotAvatar(agent.id)}
+                        title="Restore default platform logo"
+                        className={`inline-flex min-h-[34px] items-center gap-1 border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap ${
+                          isBento ? 'rounded-xl' : 'rounded-md'
+                        }`}
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Reset
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Inline editable Read / Write channel scope toggles */}
-                <div className="rounded-lg border border-[#242424] bg-[#0A0A0A] p-3 space-y-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="w-12 text-[11px] font-medium text-[#A3A3A3]">Read</span>
-                    {allChannels.map((ch) => {
-                      const active = agent.read_channels.includes(ch);
-                      return (
-                        <button
-                          key={`r-${agent.id}-${ch}`}
-                          type="button"
-                          onClick={() =>
-                            onUpdateAgentChannels(
-                              agent.id,
-                              toggleInList(agent.read_channels, ch),
-                              agent.write_channels,
-                            )
-                          }
-                          className={`rounded border px-2 py-1 font-mono text-[11px] transition-colors whitespace-nowrap ${
-                            active
-                              ? 'border-[#356CF6] bg-[#356CF6]/20 text-[#F5F5F5]'
-                              : 'border-[#262626] bg-[#141414] text-[#737373] hover:text-[#A3A3A3]'
-                          }`}
-                        >
-                          {ch}
-                        </button>
-                      );
-                    })}
-                  </div>
+                <div className={isBento ? '' : 'px-4 py-3.5 sm:px-5'}>
+                  <div className="arc-inset space-y-2 p-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="w-12 text-[11px] font-medium text-[var(--text-secondary)]">
+                        Read
+                      </span>
+                      {allChannels.map((ch) => {
+                        const active = agent.read_channels.includes(ch);
+                        return (
+                          <button
+                            key={`r-${agent.id}-${ch}`}
+                            type="button"
+                            onClick={() =>
+                              onUpdateAgentChannels(
+                                agent.id,
+                                toggleInList(agent.read_channels, ch),
+                                agent.write_channels,
+                              )
+                            }
+                            className={`border px-2.5 py-1 font-mono text-[11px] transition-colors whitespace-nowrap ${
+                              isBento ? 'rounded-full' : 'rounded-md'
+                            } ${
+                              active
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {ch}
+                          </button>
+                        );
+                      })}
+                    </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="w-12 text-[11px] font-medium text-[#A3A3A3]">Write</span>
-                    {allChannels.map((ch) => {
-                      const active = agent.write_channels.includes(ch);
-                      return (
-                        <button
-                          key={`w-${agent.id}-${ch}`}
-                          type="button"
-                          onClick={() =>
-                            onUpdateAgentChannels(
-                              agent.id,
-                              agent.read_channels,
-                              toggleInList(agent.write_channels, ch),
-                            )
-                          }
-                          className={`rounded border px-2 py-1 font-mono text-[11px] transition-colors whitespace-nowrap ${
-                            active
-                              ? 'border-[#356CF6] bg-[#356CF6] text-white'
-                              : 'border-[#262626] bg-[#141414] text-[#737373] hover:text-[#A3A3A3]'
-                          }`}
-                        >
-                          {ch}
-                        </button>
-                      );
-                    })}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="w-12 text-[11px] font-medium text-[var(--text-secondary)]">
+                        Write
+                      </span>
+                      {allChannels.map((ch) => {
+                        const active = agent.write_channels.includes(ch);
+                        return (
+                          <button
+                            key={`w-${agent.id}-${ch}`}
+                            type="button"
+                            onClick={() =>
+                              onUpdateAgentChannels(
+                                agent.id,
+                                agent.read_channels,
+                                toggleInList(agent.write_channels, ch),
+                              )
+                            }
+                            className={`border px-2.5 py-1 font-mono text-[11px] transition-colors whitespace-nowrap ${
+                              isBento ? 'rounded-full' : 'rounded-md'
+                            } ${
+                              active
+                                ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {ch}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
 
                 {/* Agent Actions: Copy SKILL.md, Rotate Key, Delete */}
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <div
+                  className={`flex flex-wrap items-center gap-2 ${
+                    isBento ? 'pt-0.5' : 'slate-card-footer px-4 py-3 sm:px-5'
+                  }`}
+                >
                   <button
                     type="button"
                     onClick={() =>
                       copyText(buildAgentSkillMarkdown(agent, origin), `skill-${agent.id}`)
                     }
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#356CF6] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2958D8] transition-colors whitespace-nowrap"
+                    className={`arc-btn-primary inline-flex min-h-[38px] items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                      isBento ? 'rounded-xl' : 'rounded-lg'
+                    }`}
                   >
                     {copiedToken === `skill-${agent.id}` ? (
                       <Check className="h-3.5 w-3.5" />
@@ -812,7 +978,9 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleRotate(agent)}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#2E2E2E] bg-[#0A0A0A] px-3 py-1.5 text-xs font-medium text-[#F5F5F5] hover:border-[#356CF6] transition-colors whitespace-nowrap"
+                    className={`arc-btn-secondary inline-flex min-h-[38px] items-center gap-1.5 px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                      isBento ? 'rounded-xl' : 'rounded-lg'
+                    }`}
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     Rotate Key
@@ -821,7 +989,9 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onDeleteAgent(agent.id)}
-                    className="ml-auto inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#2E2E2E] bg-[#0A0A0A] px-3 py-1.5 text-xs font-medium text-[#FCA5A5] hover:border-[#EF4444] transition-colors whitespace-nowrap"
+                    className={`ml-auto inline-flex min-h-[38px] items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3 py-1.5 text-xs font-medium text-[#FCA5A5] hover:border-[#EF4444]/70 hover:bg-[#EF4444]/10 transition-colors whitespace-nowrap ${
+                      isBento ? 'rounded-xl' : 'rounded-lg'
+                    }`}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Revoke

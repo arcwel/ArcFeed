@@ -4,7 +4,6 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
-  Lock,
   LogIn,
   LogOut,
   Plus,
@@ -22,7 +21,9 @@ import {
   verifyOwnerAccess,
 } from '../firebase';
 import { generateDocId, generateScopedApiKey, sha256Hex } from '../lib/crypto';
+import { useUiLayout } from '../lib/uiTheme';
 import { ArcFeedWordmark } from './ArcFeedWordmark';
+import { LockDuotoneIcon } from './ArcIcons';
 
 interface AuthorizeContextResponse {
   client: {
@@ -165,11 +166,9 @@ export const OAuthConsentScreen: React.FC = () => {
 
     try {
       const agentId = generateDocId('agent');
-      // OAuth MCP agents authenticate via oauth_tokens; store a non-exposed random hash to satisfy schema
       const placeholderKeyHash = await sha256Hex(generateScopedApiKey());
       const cleanName = agentName.trim().slice(0, 80) || context.client.client_name.slice(0, 80);
 
-      // 1. Create linked Agent document in Cloud Firestore (platform: "claude", auth_type: "oauth_mcp")
       const agentDocPayload = {
         user_id: user.uid,
         name: cleanName,
@@ -188,7 +187,6 @@ export const OAuthConsentScreen: React.FC = () => {
         handleFirestoreError(err, OperationType.CREATE, `agents/${agentId}`);
       }
 
-      // 2. Store OAuth Client document in Cloud Firestore linked to the new agent_id
       const oauthClientPayload = {
         user_id: user.uid,
         client_id: context.client.client_id,
@@ -211,7 +209,6 @@ export const OAuthConsentScreen: React.FC = () => {
         );
       }
 
-      // 3. Mint single-use PKCE authorization code on server & redirect back to client
       const idToken = await user.getIdToken();
       const resp = await fetch('/api/oauth/approve', {
         method: 'POST',
@@ -270,30 +267,47 @@ export const OAuthConsentScreen: React.FC = () => {
     }
   }
 
+  const { uiLayout, isBento } = useUiLayout();
+
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#0A0A0A] px-4 py-8 text-[#F5F5F5]">
-      <div className="w-full max-w-md rounded-2xl border border-[#356CF6] bg-[#141414] p-6">
-        <div className="flex items-center justify-between gap-3 border-b border-[#242424] pb-4">
+    <div
+      data-layout={uiLayout}
+      className={`flex min-h-screen flex-col items-center justify-center px-4 py-8 text-[var(--text-primary)] transition-colors duration-200 ${
+        isBento ? 'bento-spatial-bg' : 'slate-workbench-bg'
+      }`}
+    >
+      <div className="arc-card w-full max-w-md overflow-hidden">
+        <div
+          className={
+            isBento
+              ? 'flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-6 py-4'
+              : 'slate-card-header flex items-center justify-between gap-3 px-6 py-3.5'
+          }
+        >
           <ArcFeedWordmark variant="full" size="md" />
-          <span className="font-mono text-[11px] text-[#A3A3A3]">OAuth 2.0 MCP</span>
+          <span className="font-mono text-[11px] text-[var(--text-secondary)]">OAuth 2.0 MCP</span>
         </div>
 
+        <div className="px-6 pb-6">
+
         {loadingContext || !authReady ? (
-          <div className="py-10 text-center text-sm text-[#A3A3A3]">
+          <div className="py-10 text-center text-sm text-[var(--text-secondary)]">
             Validating authorization request...
           </div>
         ) : contextError || !context ? (
           <div className="mt-5 space-y-4">
-            <div className="flex items-start gap-2.5 rounded-lg border border-[#EF4444] bg-[#0A0A0A] p-3.5 text-xs text-[#FCA5A5]">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2.5 rounded-xl border border-[#EF4444]/60 bg-[#EF4444]/10 p-3.5 text-xs text-[#FCA5A5]">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <div>
-                <div className="font-semibold text-[#F5F5F5]">Invalid Authorization Request</div>
+                <div className="font-semibold text-[var(--text-primary)]">
+                  Invalid Authorization Request
+                </div>
                 <p className="mt-1 leading-relaxed">{contextError}</p>
               </div>
             </div>
             <a
               href="/"
-              className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-[#356CF6] bg-[#0A0A0A] text-sm font-medium text-[#F5F5F5] hover:bg-[#356CF6] hover:text-white transition-colors"
+              className="arc-btn-secondary flex min-h-[44px] w-full items-center justify-center rounded-xl text-sm font-medium"
             >
               Return to ArcFeed
             </a>
@@ -301,29 +315,31 @@ export const OAuthConsentScreen: React.FC = () => {
         ) : !user ? (
           <div className="mt-5 space-y-5">
             <div>
-              <h1 className="text-base font-semibold text-[#F5F5F5]">
+              <h1 className="text-base font-bold text-[var(--text-primary)]">
                 Connect {context.client.client_name} to ArcFeed
               </h1>
-              <p className="mt-1.5 text-xs leading-relaxed text-[#A3A3A3]">
+              <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
                 Sign in with your Google account to choose which channels{' '}
-                <strong className="text-[#F5F5F5]">{context.client.client_name}</strong> may read
-                and write via MCP.
+                <strong className="text-[var(--text-primary)]">{context.client.client_name}</strong>{' '}
+                may read and write via MCP.
               </p>
             </div>
 
-            <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] p-3 text-xs text-[#A3A3A3] space-y-1">
+            <div className="arc-inset space-y-1 p-3 text-xs text-[var(--text-secondary)]">
               <div className="flex justify-between gap-2">
                 <span>Callback host</span>
-                <span className="font-mono text-[#F5F5F5] truncate">{redirectHost}</span>
+                <span className="truncate font-mono text-[var(--text-primary)]">
+                  {redirectHost}
+                </span>
               </div>
               <div className="flex justify-between gap-2">
                 <span>Security</span>
-                <span className="font-mono text-[#F5F5F5]">PKCE S256 · DCR</span>
+                <span className="font-mono text-[var(--text-primary)]">PKCE S256 · DCR</span>
               </div>
             </div>
 
             {actionError && (
-              <div className="rounded-lg border border-[#EF4444] bg-[#0A0A0A] p-3 text-xs text-[#FCA5A5]">
+              <div className="rounded-xl border border-[#EF4444]/60 bg-[#EF4444]/10 p-3 text-xs text-[#FCA5A5]">
                 {actionError}
               </div>
             )}
@@ -332,7 +348,7 @@ export const OAuthConsentScreen: React.FC = () => {
               type="button"
               onClick={handleSignIn}
               disabled={signingIn}
-              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#356CF6] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#2958D8] disabled:opacity-50 transition-colors"
+              className="arc-btn-primary flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
             >
               <LogIn className="h-4 w-4" />
               {signingIn ? 'Signing in...' : 'Continue with Google'}
@@ -342,32 +358,32 @@ export const OAuthConsentScreen: React.FC = () => {
           <div className="mt-5 space-y-4">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h1 className="text-base font-semibold text-[#F5F5F5]">
+                <h1 className="text-base font-bold text-[var(--text-primary)]">
                   Authorize {context.client.client_name}
                 </h1>
-                <p className="mt-0.5 text-xs text-[#A3A3A3]">
-                  Signed in as <span className="text-[#F5F5F5]">{user.email}</span>
+                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                  Signed in as <span className="text-[var(--text-primary)]">{user.email}</span>
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => logOut()}
-                className="inline-flex h-8 items-center gap-1 rounded-md border border-[#2A2A2A] px-2 text-[11px] text-[#A3A3A3] hover:text-[#F5F5F5] shrink-0"
+                className="arc-btn-secondary inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px]"
               >
                 <LogOut className="h-3 w-3" />
                 Switch
               </button>
             </div>
 
-            <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2 text-[11px] text-[#A3A3A3] flex items-center justify-between gap-2">
+            <div className="arc-inset flex items-center justify-between gap-2 px-3 py-2 text-[11px] text-[var(--text-secondary)]">
               <span>Redirect target</span>
-              <span className="font-mono text-[#F5F5F5] truncate">{redirectHost}</span>
+              <span className="truncate font-mono text-[var(--text-primary)]">{redirectHost}</span>
             </div>
 
             <div>
               <label
                 htmlFor="oauth-agent-name"
-                className="block text-xs font-medium text-[#A3A3A3]"
+                className="block text-xs font-medium text-[var(--text-secondary)]"
               >
                 Agent Name in ArcFeed
               </label>
@@ -377,19 +393,23 @@ export const OAuthConsentScreen: React.FC = () => {
                 value={agentName}
                 onChange={(e) => setAgentName(e.target.value)}
                 maxLength={80}
-                className="mt-1.5 min-h-[40px] w-full rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] px-3 text-sm text-[#F5F5F5] focus:border-[#356CF6] focus:outline-none"
+                className="arc-input mt-1.5 min-h-[40px] w-full px-3 text-sm"
               />
             </div>
 
             {/* Channel Scope Picker */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#D4D4D4]">Channel Permissions</span>
-                <span className="text-[11px] text-[#737373]">Server-side Privacy Firewall</span>
+                <span className="text-xs font-medium text-[var(--text-primary)]">
+                  Channel Permissions
+                </span>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  Server-side Privacy Firewall
+                </span>
               </div>
 
-              <div className="overflow-hidden rounded-lg border border-[#262626] bg-[#0A0A0A]">
-                <div className="grid grid-cols-[1fr_68px_68px] border-b border-[#1F1F1F] px-3 py-2 text-[11px] font-medium text-[#A3A3A3]">
+              <div className="arc-inset overflow-hidden">
+                <div className="grid grid-cols-[1fr_68px_68px] border-b border-[var(--border-subtle)] px-3 py-2 text-[11px] font-medium text-[var(--text-secondary)]">
                   <span>Channel</span>
                   <span className="text-center">Read</span>
                   <span className="text-center">Write</span>
@@ -400,22 +420,22 @@ export const OAuthConsentScreen: React.FC = () => {
                   return (
                     <div
                       key={ch}
-                      className="grid grid-cols-[1fr_68px_68px] items-center border-b border-[#1A1A1A] last:border-b-0 px-3 py-2"
+                      className="grid grid-cols-[1fr_68px_68px] items-center border-b border-[var(--border-subtle)] last:border-b-0 px-3 py-2"
                     >
-                      <span className="flex items-center gap-1.5 font-mono text-xs text-[#F5F5F5] truncate">
+                      <span className="flex items-center gap-1.5 truncate font-mono text-xs text-[var(--text-primary)]">
                         {ch}
                         {ch === '#local-private' && (
-                          <Lock className="h-3 w-3 text-[#737373] shrink-0" />
+                          <LockDuotoneIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                         )}
                       </span>
                       <div className="flex justify-center">
                         <button
                           type="button"
                           onClick={() => setReadChannels((prev) => toggleChannel(prev, ch))}
-                          className={`h-7 w-11 rounded border text-[11px] font-medium transition-colors ${
+                          className={`h-7 w-11 rounded-lg border text-[11px] font-semibold transition-colors ${
                             canRead
-                              ? 'border-[#356CF6] bg-[#356CF6] text-white'
-                              : 'border-[#2E2E2E] bg-[#141414] text-[#737373]'
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
                           }`}
                         >
                           {canRead ? 'On' : 'Off'}
@@ -425,10 +445,10 @@ export const OAuthConsentScreen: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setWriteChannels((prev) => toggleChannel(prev, ch))}
-                          className={`h-7 w-11 rounded border text-[11px] font-medium transition-colors ${
+                          className={`h-7 w-11 rounded-lg border text-[11px] font-semibold transition-colors ${
                             canWrite
-                              ? 'border-[#356CF6] bg-[#356CF6] text-white'
-                              : 'border-[#2E2E2E] bg-[#141414] text-[#737373]'
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
                           }`}
                         >
                           {canWrite ? 'On' : 'Off'}
@@ -445,12 +465,12 @@ export const OAuthConsentScreen: React.FC = () => {
                   value={customChannel}
                   onChange={(e) => setCustomChannel(e.target.value)}
                   placeholder="Add custom #channel"
-                  className="min-h-[36px] flex-1 rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] px-2.5 font-mono text-xs text-[#F5F5F5] placeholder:text-[#737373] focus:border-[#356CF6] focus:outline-none"
+                  className="arc-input min-h-[36px] flex-1 px-2.5 font-mono text-xs"
                 />
                 <button
                   type="button"
                   onClick={handleAddCustomChannel}
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[#2E2E2E] bg-[#0A0A0A] px-2.5 text-xs font-medium text-[#F5F5F5] hover:border-[#356CF6]"
+                  className="arc-btn-secondary inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Add
@@ -459,7 +479,7 @@ export const OAuthConsentScreen: React.FC = () => {
             </div>
 
             {actionError && (
-              <div className="rounded-lg border border-[#EF4444] bg-[#0A0A0A] p-3 text-xs text-[#FCA5A5]">
+              <div className="rounded-xl border border-[#EF4444]/60 bg-[#EF4444]/10 p-3 text-xs text-[#FCA5A5]">
                 {actionError}
               </div>
             )}
@@ -469,7 +489,7 @@ export const OAuthConsentScreen: React.FC = () => {
                 type="button"
                 onClick={handleDeny}
                 disabled={submitting}
-                className="min-h-[44px] rounded-lg border border-[#2E2E2E] bg-[#0A0A0A] px-4 py-2 text-xs font-semibold text-[#D4D4D4] hover:border-[#EF4444] hover:text-white transition-colors"
+                className="arc-btn-secondary min-h-[44px] rounded-xl px-4 py-2 text-xs font-semibold hover:border-[#EF4444]"
               >
                 Deny
               </button>
@@ -477,19 +497,22 @@ export const OAuthConsentScreen: React.FC = () => {
                 type="button"
                 onClick={handleAuthorize}
                 disabled={submitting}
-                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#356CF6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2958D8] disabled:opacity-50 transition-colors"
+                className="arc-btn-primary flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
               >
                 <Check className="h-4 w-4" />
                 {submitting ? 'Authorizing...' : 'Authorize'}
               </button>
             </div>
 
-            <div className="flex items-center gap-2 text-[11px] text-[#737373]">
-              <ShieldCheck className="h-3.5 w-3.5 text-[#356CF6] shrink-0" />
-              <span>Creates an OAuth MCP agent linked to Firestore. Revocable anytime in Agents.</span>
+            <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+              <span>
+                Creates an OAuth MCP agent linked to Firestore. Revocable anytime in Agents.
+              </span>
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

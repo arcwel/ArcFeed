@@ -23,6 +23,7 @@ export interface RuntimeAppConfig {
   firebase: PublicFirebaseConfig;
   publicBaseUrl: string;
   ownerRestrictionEnabled: boolean;
+  geminiVoiceAvailable: boolean;
 }
 
 export let db: Firestore;
@@ -80,6 +81,7 @@ export async function initFirebase(): Promise<RuntimeAppConfig> {
       firebase: fb,
       publicBaseUrl: data.publicBaseUrl || window.location.origin,
       ownerRestrictionEnabled: Boolean(data.ownerRestrictionEnabled),
+      geminiVoiceAvailable: Boolean(data.geminiVoiceAvailable),
     };
     cachedRuntimeConfig = runtimeConfig;
 

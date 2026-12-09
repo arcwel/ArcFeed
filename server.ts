@@ -26,6 +26,7 @@ import {
   validateAuthorizeRequest,
 } from './server/oauth.ts';
 import { getAllowedOwnerEmail, getPublicFirebaseConfig } from './server/config.ts';
+import { attachGeminiLiveProxy, isGeminiLiveConfigured } from './server/geminiLiveProxy.ts';
 import { compileUserPreferences } from './server/preferencesCompiler.ts';
 import { store } from './server/store.ts';
 
@@ -71,6 +72,7 @@ async function startServer() {
       firebase,
       publicBaseUrl: getPublicBaseUrl(req),
       ownerRestrictionEnabled: Boolean(getAllowedOwnerEmail()),
+      geminiVoiceAvailable: isGeminiLiveConfigured(),
     });
   });
 
@@ -482,8 +484,19 @@ async function startServer() {
   // =========================================================================
 
   const httpServer = http.createServer(app);
+  attachGeminiLiveProxy(httpServer);
 
   if (!IS_PROD) {
+    // Self-destructing dev SW so any browser holding a previously installed VitePWA dev worker
+    // clears all stale caches and unregisters immediately instead of getting HTML from SPA fallback.
+    app.get(['/sw.js', '/dev-sw.js'], (_req: Request, res: Response) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.send(
+        `self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.map(k=>caches.delete(k)))).then(()=>self.registration.unregister()).then(()=>self.clients.matchAll({type:'window'})).then(cs=>cs.forEach(c=>c.navigate(c.url))))});`,
+      );
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({

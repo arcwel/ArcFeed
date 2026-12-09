@@ -1,0 +1,216 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+
+export type UiLayout = 'bento_spatial' | 'studio_slate';
+
+const LAYOUT_STORAGE_KEY = 'arcfeed_ui_layout';
+const BOT_AVATAR_PREFIX = 'arcfeed_bot_avatars_';
+
+export const UI_LAYOUT_OPTIONS: ReadonlyArray<{
+  id: UiLayout;
+  name: string;
+  tagline: string;
+  description: string;
+  defaultLabel?: string;
+  swatches: {
+    canvas: string;
+    surface: string;
+    inset: string;
+    accent: string;
+    border: string;
+  };
+}> = [
+  {
+    id: 'bento_spatial',
+    name: 'Bento Spatial',
+    tagline: 'Floating obsidian Bento grid & violet accents',
+    description:
+      'Pure obsidian #07080A canvas, borderless floating navigation, rounded 20px modular Bento tiles, high-contrast white channel pills, violet decision trays, and floating mobile dock.',
+    defaultLabel: 'Default',
+    swatches: {
+      canvas: '#07080A',
+      surface: '#111318',
+      inset: '#0B0D11',
+      accent: '#8B5CF6',
+      border: 'rgba(255, 255, 255, 0.14)',
+    },
+  },
+  {
+    id: 'studio_slate',
+    name: 'Studio Slate',
+    tagline: 'Architectural slate workbench & cobalt bands',
+    description:
+      'Rich blue-slate #0D1526 command workbench with a full-width top bar, crisp rail dividers, sharp 10px cards with tinted header/footer bands, ledger tables, and electric cobalt accents.',
+    swatches: {
+      canvas: '#0D1526',
+      surface: '#152036',
+      inset: '#0A111F',
+      accent: '#3B82F6',
+      border: 'rgba(148, 163, 184, 0.28)',
+    },
+  },
+];
+
+export function getStoredUiLayout(): UiLayout {
+  if (typeof window === 'undefined') return 'bento_spatial';
+  try {
+    const val = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (val === 'studio_slate' || val === 'bento_spatial') {
+      return val;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'bento_spatial';
+}
+
+export function applyUiLayout(layout: UiLayout): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.setAttribute('data-layout', layout);
+  if (document.body) {
+    document.body.setAttribute('data-layout', layout);
+  }
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) {
+    themeMeta.setAttribute('content', layout === 'studio_slate' ? '#0D1526' : '#07080A');
+  }
+}
+
+export function saveUiLayout(layout: UiLayout): void {
+  applyUiLayout(layout);
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LAYOUT_STORAGE_KEY, layout);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+interface UiLayoutContextValue {
+  uiLayout: UiLayout;
+  isBento: boolean;
+  isSlate: boolean;
+  setUiLayout: (next: UiLayout) => void;
+}
+
+const UiLayoutContext = createContext<UiLayoutContextValue>({
+  uiLayout: 'bento_spatial',
+  isBento: true,
+  isSlate: false,
+  setUiLayout: () => {},
+});
+
+export const UiLayoutProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [uiLayout, setUiLayoutState] = useState<UiLayout>(() => getStoredUiLayout());
+
+  useEffect(() => {
+    applyUiLayout(uiLayout);
+  }, [uiLayout]);
+
+  const setUiLayout = useCallback((next: UiLayout) => {
+    setUiLayoutState(next);
+    saveUiLayout(next);
+  }, []);
+
+  const value = useMemo<UiLayoutContextValue>(
+    () => ({
+      uiLayout,
+      isBento: uiLayout === 'bento_spatial',
+      isSlate: uiLayout === 'studio_slate',
+      setUiLayout,
+    }),
+    [uiLayout, setUiLayout],
+  );
+
+  return React.createElement(UiLayoutContext.Provider, { value }, children);
+};
+
+export function useUiLayout(): UiLayoutContextValue {
+  return useContext(UiLayoutContext);
+}
+
+export function getCustomBotAvatars(uid: string | null | undefined): Record<string, string> {
+  if (!uid || typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(`${BOT_AVATAR_PREFIX}${uid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const clean: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'string' && value.startsWith('data:image/')) {
+        clean[key] = value;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function persistCustomBotAvatars(
+  uid: string,
+  avatars: Record<string, string>,
+): Record<string, string> {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(`${BOT_AVATAR_PREFIX}${uid}`, JSON.stringify(avatars));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+  return avatars;
+}
+
+/**
+ * Center-crops and compresses a user-uploaded bot profile image into a crisp
+ * 160x160 data URL so it stays tiny in localStorage and renders sharply at 2x Retina.
+ */
+export function processBotAvatarFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Please choose an image file (PNG, JPG, WebP, or GIF).'));
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      reject(new Error('Image must be smaller than 10 MB.'));
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the selected image.'));
+    reader.onload = () => {
+      const src = typeof reader.result === 'string' ? reader.result : '';
+      if (!src) {
+        reject(new Error('Invalid image file.'));
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => reject(new Error('Could not decode the selected image.'));
+      img.onload = () => {
+        try {
+          const size = 160;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(src);
+            return;
+          }
+          const minDim = Math.min(img.width, img.height);
+          const sx = Math.floor((img.width - minDim) / 2);
+          const sy = Math.floor((img.height - minDim) / 2);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
+          const out = canvas.toDataURL('image/webp', 0.86);
+          resolve(out.startsWith('data:image/') ? out : canvas.toDataURL('image/jpeg', 0.86));
+        } catch {
+          resolve(src);
+        }
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
+  });
+}

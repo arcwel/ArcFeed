@@ -1,21 +1,124 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
-@layer base {
-  :root {
-    --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    color-scheme: dark;
-  }
+/* ==========================================================================
+   BASE TYPOGRAPHY & COLOR SCHEME
+   ========================================================================== */
+:root {
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --success: #22C55E;
+  --warning: #F59E0B;
+  --danger: #EF4444;
+  color-scheme: dark;
+}
 
+/* ==========================================================================
+   LAYOUT 1 (DEFAULT): BENTO SPATIAL
+   Obsidian #07080A canvas, floating 20px modular Bento tiles, electric violet
+   #8B5CF6 accent, recessed briefing insets & circular desktop controls
+   ========================================================================== */
+html[data-layout="bento_spatial"],
+body[data-layout="bento_spatial"],
+[data-layout="bento_spatial"] {
+  --bg-canvas: #07080A;
+  --bg-surface: #111318;
+  --bg-surface-elevated: #181B22;
+  --bg-surface-hover: #1E222B;
+  --bg-inset: #0B0D11;
+
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.17);
+  --border-hover: rgba(255, 255, 255, 0.26);
+  --rail-border: rgba(255, 255, 255, 0.08);
+
+  --text-primary: #F8FAFC;
+  --text-secondary: #A1A9B8;
+  --text-muted: #646E82;
+
+  --accent: #8B5CF6;
+  --accent-hover: #7C3AED;
+  --accent-soft: rgba(139, 92, 246, 0.16);
+  --accent-border: rgba(139, 92, 246, 0.40);
+
+  --header-bg: rgba(7, 8, 10, 0.84);
+  --card-radius: 20px;
+  --inner-radius: 14px;
+  --control-radius: 12px;
+  --card-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.07), 0 16px 40px -18px rgba(0, 0, 0, 0.92);
+
+  --decision-tray-bg: linear-gradient(180deg, rgba(139, 92, 246, 0.12) 0%, rgba(11, 13, 17, 0.78) 100%);
+  --decision-tray-border: rgba(139, 92, 246, 0.30);
+
+  --carousel-stage-bg: #0B0D11;
+  --carousel-stage-border: rgba(255, 255, 255, 0.09);
+
+  --arrow-bg: rgba(15, 17, 23, 0.90);
+  --arrow-border: rgba(255, 255, 255, 0.18);
+}
+
+/* ==========================================================================
+   LAYOUT 2: STUDIO SLATE
+   Architectural blue-slate #0D1526 command workbench, full-height rail walls,
+   sharp 10px cards with tinted header/footer bands, cobalt #3B82F6 accent
+   ========================================================================== */
+html[data-layout="studio_slate"],
+body[data-layout="studio_slate"],
+[data-layout="studio_slate"] {
+  --bg-canvas: #0D1526;
+  --bg-surface: #152036;
+  --bg-surface-elevated: #1D2C49;
+  --bg-surface-hover: #243659;
+  --bg-inset: #0A111F;
+
+  --border-subtle: rgba(148, 163, 184, 0.20);
+  --border-strong: rgba(148, 163, 184, 0.34);
+  --border-hover: rgba(148, 163, 184, 0.48);
+  --rail-border: rgba(148, 163, 184, 0.20);
+
+  --text-primary: #F1F5F9;
+  --text-secondary: #9BB0CC;
+  --text-muted: #6C82A3;
+
+  --accent: #3B82F6;
+  --accent-hover: #2563EB;
+  --accent-soft: rgba(59, 130, 246, 0.18);
+  --accent-border: rgba(59, 130, 246, 0.45);
+
+  --header-bg: rgba(13, 21, 38, 0.94);
+  --card-radius: 10px;
+  --inner-radius: 8px;
+  --control-radius: 8px;
+  --card-shadow: inset 0 1px 0 0 rgba(191, 219, 254, 0.08), 0 10px 24px -14px rgba(2, 6, 23, 0.85);
+
+  --decision-tray-bg: linear-gradient(135deg, rgba(59, 130, 246, 0.18) 0%, rgba(10, 17, 31, 0.88) 72%);
+  --decision-tray-border: rgba(59, 130, 246, 0.38);
+
+  --carousel-stage-bg: #0A111F;
+  --carousel-stage-border: rgba(148, 163, 184, 0.22);
+
+  --arrow-bg: rgba(21, 32, 54, 0.94);
+  --arrow-border: rgba(148, 163, 184, 0.36);
+}
+
+@layer base {
   html,
   body {
-    background-color: #0A0A0A;
-    color: #F5F5F5;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     font-family: var(--font-sans);
-    letter-spacing: 0.005em;
+    letter-spacing: 0.004em;
     overscroll-behavior-y: none;
     -webkit-tap-highlight-color: transparent;
+    transition: background-color 200ms ease, color 200ms ease;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
   }
 
   code,
@@ -23,6 +126,151 @@
   kbd {
     font-family: var(--font-mono);
   }
+
+  ::selection {
+    background-color: var(--accent);
+    color: #ffffff;
+  }
+}
+
+/* ==========================================================================
+   SURFACE PRIMITIVES & LAYOUT-ADAPTIVE BANDS
+   ========================================================================== */
+.arc-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+  transition: border-color 180ms ease, background-color 200ms ease, border-radius 200ms ease, box-shadow 200ms ease;
+}
+
+.arc-card-interactive:hover {
+  border-color: var(--border-strong);
+}
+
+.arc-inset {
+  background-color: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--inner-radius);
+}
+
+/* Bento Spatial recessed briefing surface */
+.bento-brief-inset {
+  background-color: var(--bg-inset);
+  border: 1px solid rgba(139, 92, 246, 0.22);
+  border-radius: 14px;
+  padding: 14px 16px;
+  box-shadow: inset 0 1px 0 0 rgba(139, 92, 246, 0.14);
+}
+
+/* Studio Slate structured card header & footer bands */
+.slate-card-header {
+  background: linear-gradient(180deg, rgba(148, 163, 184, 0.08) 0%, rgba(148, 163, 184, 0.02) 100%);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.slate-card-footer {
+  background-color: rgba(10, 17, 31, 0.56);
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Subtle architectural grid wash strictly on Studio Slate canvas */
+.slate-workbench-bg {
+  background-color: var(--bg-canvas);
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.035) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* Subtle obsidian ambient depth strictly on Bento Spatial canvas */
+.bento-spatial-bg {
+  background-color: var(--bg-canvas);
+  background-image: radial-gradient(
+    ellipse 80% 40% at 50% -10%,
+    rgba(139, 92, 246, 0.09),
+    transparent 65%
+  );
+}
+
+.arc-decision-tray {
+  background: var(--decision-tray-bg);
+  border: 1px solid var(--decision-tray-border);
+  border-radius: var(--inner-radius);
+}
+
+.arc-carousel-stage {
+  background-color: var(--carousel-stage-bg);
+  border: 1px solid var(--carousel-stage-border);
+  border-radius: var(--inner-radius);
+}
+
+.arc-header-blur {
+  background-color: var(--header-bg);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.arc-input {
+  background-color: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-radius: var(--control-radius);
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+}
+
+.arc-input::placeholder {
+  color: var(--text-muted);
+}
+
+.arc-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
+}
+
+.arc-btn-primary {
+  background-color: var(--accent);
+  color: #ffffff;
+  border: 1px solid transparent;
+  transition: background-color 150ms ease, transform 120ms ease, opacity 150ms ease;
+}
+
+.arc-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.arc-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.arc-btn-secondary {
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.arc-btn-secondary:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background-color: var(--bg-surface-hover);
+}
+
+.arc-carousel-arrow {
+  background-color: var(--arrow-bg);
+  border: 1px solid var(--arrow-border);
+  color: var(--text-primary);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease, opacity 150ms ease;
+}
+
+.arc-carousel-arrow:hover:not(:disabled) {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  color: #ffffff;
+  transform: scale(1.06);
 }
 
 .pt-safe {

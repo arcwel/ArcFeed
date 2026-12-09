@@ -34,7 +34,7 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
       blocks.push(
         <pre
           key={`code-${i}`}
-          className="my-2 overflow-x-auto rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] p-3 font-mono text-xs text-[#E5E5E5]"
+          className="my-2 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-3 font-mono text-xs text-[var(--text-primary)]"
         >
           <code>{codeLines.join('\n')}</code>
         </pre>,
@@ -55,8 +55,8 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
       const text = headingMatch[2];
       const headingClass =
         level === 1
-          ? 'mt-2 mb-1 text-base font-semibold text-[#F5F5F5]'
-          : 'mt-2 mb-1 text-sm font-semibold text-[#F5F5F5]';
+          ? 'mt-2 mb-1 text-base font-semibold text-[var(--text-primary)]'
+          : 'mt-2 mb-1 text-sm font-semibold text-[var(--text-primary)]';
       blocks.push(
         <div key={`h-${i}`} className={headingClass}>
           {renderInline(text, `h-${i}`)}
@@ -74,9 +74,12 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
         i++;
       }
       blocks.push(
-        <ul key={`ul-${i}`} className="my-1.5 space-y-1 pl-4 list-disc marker:text-[#356CF6]">
+        <ul
+          key={`ul-${i}`}
+          className="my-1.5 list-disc space-y-1 pl-4 marker:text-[var(--accent)]"
+        >
           {items.map((item, idx) => (
-            <li key={idx} className="text-sm leading-relaxed text-[#D4D4D4]">
+            <li key={idx} className="text-[14px] leading-relaxed text-[#CBD5E1]">
               {renderInline(item, `li-${i}-${idx}`)}
             </li>
           ))}
@@ -93,9 +96,12 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
         i++;
       }
       blocks.push(
-        <ol key={`ol-${i}`} className="my-1.5 space-y-1 pl-5 list-decimal marker:text-[#A3A3A3]">
+        <ol
+          key={`ol-${i}`}
+          className="my-1.5 list-decimal space-y-1 pl-5 marker:text-[var(--text-muted)]"
+        >
           {items.map((item, idx) => (
-            <li key={idx} className="text-sm leading-relaxed text-[#D4D4D4]">
+            <li key={idx} className="text-[14px] leading-relaxed text-[#CBD5E1]">
               {renderInline(item, `oli-${i}-${idx}`)}
             </li>
           ))}
@@ -118,7 +124,10 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
       i++;
     }
     blocks.push(
-      <p key={`p-${i}`} className="my-1.5 text-sm leading-relaxed text-[#D4D4D4] break-words">
+      <p
+        key={`p-${i}`}
+        className="my-1.5 text-[14px] leading-[1.6] text-[#CBD5E1] break-words first:mt-0 last:mb-0"
+      >
         {renderInline(paraLines.join(' '), `p-${i}`)}
       </p>,
     );
@@ -147,7 +156,6 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
     const key = `${keyPrefix}-${tokenIdx++}`;
 
     if (match[1] && match[2] && match[3]) {
-      // Markdown link [label](url) -> compact domain pill with label
       const label = match[2];
       const url = trimTrailingPunctuation(match[3]);
       if (isSafeHttpUrl(url)) {
@@ -156,7 +164,6 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         nodes.push(label);
       }
     } else if (match[4]) {
-      // Raw URL -> compact clickable domain pill
       const raw = match[4];
       const cleaned = trimTrailingPunctuation(raw);
       const trailing = raw.slice(cleaned.length);
@@ -167,37 +174,36 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         nodes.push(raw);
       }
     } else if (match[5] && match[6]) {
-      // Inline code
       nodes.push(
         <code
           key={key}
-          className="rounded bg-[#1F1F1F] px-1.5 py-0.5 font-mono text-[12px] text-[#F5F5F5]"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--text-primary)]"
         >
           {match[6]}
         </code>,
       );
     } else if (match[7] && match[8]) {
-      // Bold
       nodes.push(
-        <strong key={key} className="font-semibold text-[#F5F5F5]">
+        <strong key={key} className="font-semibold text-[var(--text-primary)]">
           {match[8]}
         </strong>,
       );
     } else if (match[9] && match[10]) {
-      // Italic
       nodes.push(
-        <em key={key} className="italic text-[#E5E5E5]">
+        <em key={key} className="italic text-[#E2E8F0]">
           {match[10]}
         </em>,
       );
     } else if (match[11]) {
-      // @mention (preserve leading whitespace)
       const full = match[11];
       const leadingSpace = full.startsWith(' ') ? ' ' : '';
       const handle = full.trim();
       if (leadingSpace) nodes.push(leadingSpace);
       nodes.push(
-        <span key={key} className="font-mono text-[13px] font-medium text-[#356CF6]">
+        <span
+          key={key}
+          className="rounded px-1 py-0.5 font-mono text-[12.5px] font-medium text-[var(--accent)] bg-[var(--accent-soft)]"
+        >
           {handle}
         </span>,
       );
@@ -231,10 +237,10 @@ export const DomainLinkPill: React.FC<{ url: string; label?: string | null }> = 
       target="_blank"
       rel="noopener noreferrer"
       title={url}
-      className="mx-0.5 inline-flex max-w-[240px] items-center gap-1 rounded-full border border-[#356CF6]/70 bg-[#0A0A0A] px-2.5 py-0.5 align-middle font-mono text-[11px] font-medium text-[#F5F5F5] hover:bg-[#356CF6] hover:text-white transition-colors whitespace-nowrap"
+      className="mx-0.5 inline-flex max-w-[230px] items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-2 py-0.5 align-middle font-mono text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] transition-colors whitespace-nowrap"
     >
       <span className="truncate">{display}</span>
-      <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+      <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--accent)]" aria-hidden="true" />
     </a>
   );
 };

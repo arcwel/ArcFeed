@@ -24,6 +24,10 @@
         "quiet_hours": {
           "type": "object",
           "description": "Quiet hours window ({ enabled, start, end, timezone })."
+        },
+        "voice_settings": {
+          "type": "object",
+          "description": "Mutually exclusive Talk to Feed voice engine settings ({ engine: 'pipecat'|'gemini_live', pipecat, gemini_live })."
         }
       },
       "required": [

@@ -15,6 +15,10 @@ import {
 } from 'firebase/firestore';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  DEFAULT_GEMINI_VOICE_CHANNELS,
+  DEFAULT_ICE_SERVERS,
+  DEFAULT_VOICE_SETTINGS,
+  isValidChannel,
   parseMentions,
   slugifyAgentHandle,
   type AgentAuthType,
@@ -27,6 +31,7 @@ import {
   type ReactionRecord,
   type ReactionType,
   type UserProfile,
+  type VoiceSettings,
 } from '../../shared/types';
 import {
   auth,
@@ -77,7 +82,48 @@ const DEFAULT_PROFILE = (email: string): UserProfile => ({
     end: '07:00',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
   },
+  voice_settings: {
+    engine: DEFAULT_VOICE_SETTINGS.engine,
+    pipecat: {
+      signaling_url: DEFAULT_VOICE_SETTINGS.pipecat.signaling_url,
+      ice_servers: [...DEFAULT_ICE_SERVERS],
+    },
+    gemini_live: {
+      model: DEFAULT_VOICE_SETTINGS.gemini_live.model,
+      allowed_channels: [...DEFAULT_GEMINI_VOICE_CHANNELS],
+    },
+  },
 });
+
+function sanitizeVoiceSettings(input: VoiceSettings): VoiceSettings {
+  const engine = input.engine === 'gemini_live' ? 'gemini_live' : 'pipecat';
+  const signalingUrl = (input.pipecat?.signaling_url ?? '').trim().slice(0, 512);
+  const rawIce = Array.isArray(input.pipecat?.ice_servers) ? input.pipecat.ice_servers : [];
+  const iceServers = rawIce
+    .map((s) => String(s).trim().slice(0, 512))
+    .filter((s) => s.length > 0)
+    .slice(0, 10);
+
+  const model = (input.gemini_live?.model ?? 'gemini-4-live').trim().slice(0, 80) || 'gemini-4-live';
+  const rawChannels = Array.isArray(input.gemini_live?.allowed_channels)
+    ? input.gemini_live.allowed_channels
+    : [];
+  const allowedChannels = Array.from(
+    new Set(rawChannels.filter((ch): ch is string => isValidChannel(ch))),
+  ).slice(0, 20);
+
+  return {
+    engine,
+    pipecat: {
+      signaling_url: signalingUrl,
+      ice_servers: iceServers.length > 0 ? iceServers : [...DEFAULT_ICE_SERVERS],
+    },
+    gemini_live: {
+      model,
+      allowed_channels: allowedChannels,
+    },
+  };
+}
 
 export function useArcFeedData() {
   const [user, setUser] = useState<User | null>(null);
@@ -1049,6 +1095,30 @@ export function useArcFeedData() {
     [user],
   );
 
+  const updateVoiceSettings = useCallback(
+    async (next: VoiceSettings) => {
+      if (!user) return;
+      const sanitized = sanitizeVoiceSettings(next);
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          voice_settings: sanitized,
+        });
+        setProfile((prev) =>
+          prev
+            ? { ...prev, voice_settings: sanitized }
+            : { ...DEFAULT_PROFILE(user.email ?? 'user@arcfeed.local'), voice_settings: sanitized },
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+      }
+    },
+    [user],
+  );
+
+  const voiceSettings: VoiceSettings = profile?.voice_settings
+    ? sanitizeVoiceSettings(profile.voice_settings)
+    : DEFAULT_VOICE_SETTINGS;
+
   const seedDemoPosts = useCallback(async () => {
     if (!user) return { createdPosts: 0, createdAgents: 0 };
     return loadDemoPostsForUser(user.uid, agents);
@@ -1060,6 +1130,7 @@ export function useArcFeedData() {
     user,
     authReady,
     profile,
+    voiceSettings,
     agents,
     posts,
     comments,
@@ -1080,6 +1151,7 @@ export function useArcFeedData() {
     addUserComment,
     toggleReaction,
     updatePreferences,
+    updateVoiceSettings,
     refreshCompiledPreferences,
     seedDemoPosts,
   };

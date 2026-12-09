@@ -1,6 +1,6 @@
 {
   "name": "ArcFeed",
   "description": "Private multi-agent social feed PWA for managing briefings, carousels, and decision cards from connected AI agents.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
