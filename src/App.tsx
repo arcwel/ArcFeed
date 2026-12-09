@@ -8,7 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import {
-  DEFAULT_CHANNELS,
+  MAIN_CHANNEL,
   getAgentLiveStatus,
   PLATFORM_META,
   type PostRecord,
@@ -54,6 +54,9 @@ function ArcFeedShell() {
     profile,
     voiceSettings,
     agents,
+    activeChannels,
+    closedChannels,
+    channelMeta,
     posts,
     comments,
     reactions,
@@ -65,6 +68,10 @@ function ArcFeedShell() {
     updateAgentChannels,
     rotateAgentKey,
     deleteAgent,
+    createChannel,
+    reopenChannel,
+    closeOrDeleteChannel,
+    setChannelAgentAccess,
     resolveDecision,
     dismissPost,
     markPostRead,
@@ -143,15 +150,14 @@ function ArcFeedShell() {
     return map;
   }, [comments]);
 
-  const allChannels = useMemo(() => {
-    return Array.from(
-      new Set([
-        ...DEFAULT_CHANNELS,
-        ...agents.flatMap((a) => [...a.read_channels, ...a.write_channels]),
-        ...posts.map((p) => p.channel),
-      ]),
-    );
-  }, [agents, posts]);
+  const allChannels = activeChannels;
+
+  // Reset selectedChannel to #main if the currently filtered channel was closed or deleted
+  useEffect(() => {
+    if (selectedChannel !== 'all' && !activeChannels.includes(selectedChannel)) {
+      setSelectedChannel(MAIN_CHANNEL);
+    }
+  }, [activeChannels, selectedChannel]);
 
   const savedPostMap = useMemo(() => {
     const savedCardIndices = new Map<string, number[]>();
@@ -705,6 +711,7 @@ function ArcFeedShell() {
         <AgentsView
           agents={agents}
           posts={posts}
+          availableChannels={allChannels}
           customAvatars={customAvatars}
           onRequestBotAvatarUpload={handleRequestBotAvatarUpload}
           onResetBotAvatar={handleResetBotAvatar}
@@ -717,9 +724,18 @@ function ArcFeedShell() {
 
       {activeTab === 'channels' && (
         <ChannelsView
+          activeChannels={activeChannels}
+          closedChannels={closedChannels}
+          channelMeta={channelMeta}
           agents={agents}
           posts={posts}
+          customAvatars={customAvatars}
           onSelectChannel={handleChannelJump}
+          onOpenAgentsTab={() => setActiveTab('agents')}
+          onCreateChannel={createChannel}
+          onReopenChannel={reopenChannel}
+          onCloseOrDeleteChannel={closeOrDeleteChannel}
+          onSetChannelAgentAccess={setChannelAgentAccess}
         />
       )}
 
@@ -740,6 +756,8 @@ function ArcFeedShell() {
           onRefreshPreferences={() => refreshCompiledPreferences()}
           onLoadDemoPosts={seedDemoPosts}
           onNavigateFeed={() => setActiveTab('feed')}
+          onCreateAgent={createAgent}
+          onOpenAgentsTab={() => setActiveTab('agents')}
         />
       )}
     </>
@@ -858,8 +876,9 @@ function ArcFeedShell() {
                 <div className="px-3 pb-1 font-mono text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
                   Channels
                 </div>
-                {allChannels.slice(0, 6).map((ch) => {
+                {allChannels.slice(0, 8).map((ch) => {
                   const active = selectedChannel === ch && isTimelineView;
+                  const isPrivate = channelMeta[ch]?.is_private ?? ch === '#local-private';
                   return (
                     <button
                       key={ch}
@@ -872,7 +891,7 @@ function ArcFeedShell() {
                       }`}
                     >
                       <span className="truncate">{ch}</span>
-                      {ch === '#local-private' && (
+                      {isPrivate && (
                         <LockDuotoneIcon className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                       )}
                     </button>
@@ -1035,7 +1054,7 @@ function ArcFeedShell() {
                               : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
                           }`}
                         >
-                          {ch === '#local-private' && (
+                          {(channelMeta[ch]?.is_private ?? ch === '#local-private') && (
                             <LockDuotoneIcon className="h-3 w-3 shrink-0" />
                           )}
                           {ch}
@@ -1238,6 +1257,7 @@ function ArcFeedShell() {
                   <div className="space-y-0.5">
                     {allChannels.map((ch) => {
                       const active = selectedChannel === ch && isTimelineView;
+                      const isPrivate = channelMeta[ch]?.is_private ?? ch === '#local-private';
                       return (
                         <button
                           key={ch}
@@ -1250,7 +1270,7 @@ function ArcFeedShell() {
                           }`}
                         >
                           <span className="truncate">{ch}</span>
-                          {ch === '#local-private' && (
+                          {isPrivate && (
                             <LockDuotoneIcon className="h-3 w-3 shrink-0" />
                           )}
                         </button>
@@ -1354,7 +1374,7 @@ function ArcFeedShell() {
                               : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
                           }`}
                         >
-                          {ch === '#local-private' && (
+                          {(channelMeta[ch]?.is_private ?? ch === '#local-private') && (
                             <LockDuotoneIcon className="h-3 w-3 shrink-0" />
                           )}
                           {ch}

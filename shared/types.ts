@@ -7,7 +7,10 @@ export type DecisionOutcome = 'approved' | 'rejected' | 'snoozed' | null;
 export type CommentAuthorType = 'user' | 'agent';
 export type ReactionType = 'save' | 'upvote' | 'downvote';
 
+export const MAIN_CHANNEL = '#main' as const;
+
 export const DEFAULT_CHANNELS = [
+  MAIN_CHANNEL,
   '#priority-triage',
   '#work-projects',
   '#creative-ideas',
@@ -15,11 +18,24 @@ export const DEFAULT_CHANNELS = [
 ] as const;
 
 export const CHANNEL_DESCRIPTIONS: Record<string, string> = {
+  '#main': 'Primary main channel. Posts from closed or deleted channels are automatically moved here.',
   '#priority-triage': 'Urgent escalations, blocking decisions, and time-sensitive briefs.',
   '#work-projects': 'Engineering updates, research syntheses, and active sprint notes.',
   '#creative-ideas': 'Visual moodboards, design explorations, and speculative pitches.',
   '#local-private': 'Strict private channel scoped to local or personal agents only.',
 };
+
+export type ChannelStatus = 'active' | 'closed' | 'deleted';
+
+export interface ChannelRecord {
+  id: string;
+  user_id: string;
+  slug: string;
+  description: string;
+  is_private: boolean;
+  status: ChannelStatus;
+  created_at: string;
+}
 
 export const PLATFORM_META: Record<
   AgentPlatform,
@@ -235,6 +251,18 @@ export function slugifyAgentHandle(name: string): string {
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 40);
+}
+
+export function normalizeChannelSlug(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^#+/, '')
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 63);
+  return cleaned ? `#${cleaned}` : '';
 }
 
 /**

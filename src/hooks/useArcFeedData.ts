@@ -12,18 +12,25 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CHANNEL_DESCRIPTIONS,
+  DEFAULT_CHANNELS,
   DEFAULT_GEMINI_VOICE_CHANNELS,
   DEFAULT_ICE_SERVERS,
   DEFAULT_VOICE_SETTINGS,
+  MAIN_CHANNEL,
   isValidChannel,
+  normalizeChannelSlug,
   parseMentions,
   slugifyAgentHandle,
   type AgentAuthType,
   type AgentPlatform,
   type AgentRecord,
+  type ChannelRecord,
+  type ChannelStatus,
   type CommentRecord,
   type OAuthClientRecord,
   type OAuthTokenRecord,
@@ -130,6 +137,7 @@ export function useArcFeedData() {
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [agents, setAgents] = useState<AgentRecord[]>([]);
+  const [channelRecords, setChannelRecords] = useState<ChannelRecord[]>([]);
   const [posts, setPosts] = useState<PostRecord[]>([]);
   const [comments, setComments] = useState<CommentRecord[]>([]);
   const [reactions, setReactions] = useState<ReactionRecord[]>([]);
@@ -163,6 +171,7 @@ export function useArcFeedData() {
         setAuthReady(true);
         setProfile(null);
         setAgents([]);
+        setChannelRecords([]);
         setPosts([]);
         setComments([]);
         setReactions([]);
@@ -256,6 +265,7 @@ export function useArcFeedData() {
     setDataLoading(true);
 
     const agentsQ = query(collection(db, 'agents'), where('user_id', '==', uid), limit(50));
+    const channelsQ = query(collection(db, 'channels'), where('user_id', '==', uid), limit(50));
     const postsQ = query(collection(db, 'posts'), where('user_id', '==', uid), limit(100));
     const commentsQ = query(collection(db, 'comments'), where('user_id', '==', uid), limit(250));
     const reactionsQ = query(collection(db, 'reactions'), where('user_id', '==', uid), limit(250));
@@ -273,8 +283,43 @@ export function useArcFeedData() {
     let loadedStreams = 0;
     const markLoaded = () => {
       loadedStreams++;
-      if (loadedStreams >= 6) setDataLoading(false);
+      if (loadedStreams >= 7) setDataLoading(false);
     };
+
+    const unsubChannels = onSnapshot(
+      channelsQ,
+      (snap) => {
+        const list: ChannelRecord[] = snap.docs
+          .map((d) => {
+            const raw = d.data();
+            const statusVal: ChannelStatus =
+              raw.status === 'closed' || raw.status === 'deleted' ? raw.status : 'active';
+            return {
+              id: d.id,
+              user_id: String(raw.user_id),
+              slug: String(raw.slug),
+              description: String(raw.description ?? ''),
+              is_private: Boolean(raw.is_private),
+              status: statusVal,
+              created_at: toIsoString(raw.created_at) ?? new Date().toISOString(),
+            };
+          })
+          .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+        setChannelRecords(list);
+        markLoaded();
+      },
+      (err) => {
+        markLoaded();
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes('permission')) {
+          console.warn(
+            '[ArcFeed] Firestore rules for /channels are not deployed yet. Deploy firestore.rules to enable cross-device channel persistence.',
+          );
+          return;
+        }
+        handleFirestoreError(err, OperationType.LIST, 'channels');
+      },
+    );
 
     const unsubAgents = onSnapshot(
       agentsQ,
@@ -429,6 +474,7 @@ export function useArcFeedData() {
     );
 
     return () => {
+      unsubChannels();
       unsubAgents();
       unsubPosts();
       unsubComments();
@@ -1119,6 +1165,300 @@ export function useArcFeedData() {
     ? sanitizeVoiceSettings(profile.voice_settings)
     : DEFAULT_VOICE_SETTINGS;
 
+  // Derived channel catalog (always includes protected #main, hides closed/deleted built-ins)
+  const { activeChannels, closedChannels, channelMeta } = useMemo(() => {
+    const bySlug = new Map<string, ChannelRecord>();
+    for (const rec of channelRecords) {
+      bySlug.set(rec.slug, rec);
+    }
+
+    const hiddenSlugs = new Set<string>();
+    const closed: ChannelRecord[] = [];
+    for (const rec of bySlug.values()) {
+      if (rec.slug === MAIN_CHANNEL) continue;
+      if (rec.status === 'closed') {
+        hiddenSlugs.add(rec.slug);
+        closed.push(rec);
+      } else if (rec.status === 'deleted') {
+        hiddenSlugs.add(rec.slug);
+      }
+    }
+
+    const ordered = new Set<string>([MAIN_CHANNEL]);
+    for (const ch of DEFAULT_CHANNELS) {
+      if (ch !== MAIN_CHANNEL && !hiddenSlugs.has(ch)) {
+        ordered.add(ch);
+      }
+    }
+    for (const rec of channelRecords) {
+      if (rec.status === 'active' && isValidChannel(rec.slug)) {
+        ordered.add(rec.slug);
+      }
+    }
+    for (const a of agents) {
+      for (const ch of [...a.read_channels, ...a.write_channels]) {
+        if (isValidChannel(ch) && !hiddenSlugs.has(ch)) ordered.add(ch);
+      }
+    }
+    for (const p of posts) {
+      if (isValidChannel(p.channel) && !hiddenSlugs.has(p.channel)) {
+        ordered.add(p.channel);
+      }
+    }
+
+    const meta: Record<
+      string,
+      {
+        description: string;
+        is_private: boolean;
+        isMain: boolean;
+        isBuiltIn: boolean;
+        status: ChannelStatus;
+      }
+    > = {};
+
+    const allKnown = new Set<string>([...ordered, ...closed.map((c) => c.slug)]);
+    for (const slug of allKnown) {
+      const rec = bySlug.get(slug);
+      meta[slug] = {
+        description:
+          rec?.description?.trim() ||
+          CHANNEL_DESCRIPTIONS[slug] ||
+          'Custom scoped agent channel.',
+        is_private: rec ? rec.is_private : slug === '#local-private',
+        isMain: slug === MAIN_CHANNEL,
+        isBuiltIn: (DEFAULT_CHANNELS as readonly string[]).includes(slug),
+        status: slug === MAIN_CHANNEL ? 'active' : (rec?.status ?? 'active'),
+      };
+    }
+
+    return {
+      activeChannels: Array.from(ordered),
+      closedChannels: closed.sort((a, b) => a.slug.localeCompare(b.slug)),
+      channelMeta: meta,
+    };
+  }, [channelRecords, agents, posts]);
+
+  const createChannel = useCallback(
+    async (input: {
+      name: string;
+      description?: string;
+      is_private?: boolean;
+      agentAssignments?: Record<string, { read: boolean; write: boolean }>;
+    }): Promise<{ slug: string }> => {
+      if (!user) throw new Error('Not signed in.');
+      const slug = normalizeChannelSlug(input.name);
+      if (!isValidChannel(slug)) {
+        throw new Error(
+          'Enter a valid channel name using letters, numbers, or hyphens (e.g. #product-launch).',
+        );
+      }
+      if (activeChannels.includes(slug)) {
+        throw new Error(`Channel ${slug} already exists.`);
+      }
+
+      const cleanDesc = (input.description ?? '').trim().slice(0, 240);
+      const isPrivate = Boolean(input.is_private) || slug === '#local-private';
+      const existing = channelRecords.find((c) => c.slug === slug);
+
+      try {
+        if (existing) {
+          await updateDoc(doc(db, 'channels', existing.id), {
+            description: cleanDesc || existing.description,
+            is_private: isPrivate,
+            status: 'active',
+          });
+        } else {
+          const id = generateDocId('chn');
+          await setDoc(doc(db, 'channels', id), {
+            user_id: user.uid,
+            slug,
+            description: cleanDesc,
+            is_private: isPrivate,
+            status: 'active',
+            created_at: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes('permission')) {
+          throw new Error(
+            'Firestore rejected /channels write. Deploy the updated firestore.rules file to your Firebase project.',
+          );
+        }
+        handleFirestoreError(err, existing ? OperationType.UPDATE : OperationType.CREATE, 'channels');
+      }
+
+      if (input.agentAssignments) {
+        for (const agent of agents) {
+          const assignment = input.agentAssignments[agent.id];
+          if (!assignment) continue;
+          const nextRead = assignment.read
+            ? Array.from(new Set([...agent.read_channels, slug])).slice(0, 20)
+            : agent.read_channels.filter((c) => c !== slug);
+          const nextWrite = assignment.write
+            ? Array.from(new Set([...agent.write_channels, slug])).slice(0, 20)
+            : agent.write_channels.filter((c) => c !== slug);
+
+          const changed =
+            nextRead.length !== agent.read_channels.length ||
+            nextWrite.length !== agent.write_channels.length ||
+            nextRead.some((c, i) => c !== agent.read_channels[i]) ||
+            nextWrite.some((c, i) => c !== agent.write_channels[i]);
+
+          if (changed) {
+            await updateAgentChannels(agent.id, nextRead, nextWrite);
+          }
+        }
+      }
+
+      return { slug };
+    },
+    [user, activeChannels, channelRecords, agents, updateAgentChannels],
+  );
+
+  const reopenChannel = useCallback(
+    async (slug: string) => {
+      if (!user) return;
+      const existing = channelRecords.find((c) => c.slug === slug);
+      if (!existing) return;
+      try {
+        await updateDoc(doc(db, 'channels', existing.id), {
+          status: 'active',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `channels/${existing.id}`);
+      }
+    },
+    [user, channelRecords],
+  );
+
+  const closeOrDeleteChannel = useCallback(
+    async (
+      slug: string,
+      mode: 'closed' | 'deleted',
+    ): Promise<{ slug: string; mode: 'closed' | 'deleted'; movedPosts: number }> => {
+      if (!user) throw new Error('Not signed in.');
+      if (slug === MAIN_CHANNEL) {
+        throw new Error(`The ${MAIN_CHANNEL} channel cannot be closed or deleted.`);
+      }
+
+      // 1. Move all posts in this channel into #main
+      const postsToMove = posts.filter((p) => p.channel === slug);
+      if (postsToMove.length > 0) {
+        try {
+          for (let i = 0; i < postsToMove.length; i += 400) {
+            const batch = writeBatch(db);
+            for (const post of postsToMove.slice(i, i + 400)) {
+              batch.update(doc(db, 'posts', post.id), { channel: MAIN_CHANNEL });
+            }
+            await batch.commit();
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.toLowerCase().includes('permission')) {
+            throw new Error(
+              `Firestore rejected moving posts to ${MAIN_CHANNEL}. Deploy the updated firestore.rules file to your Firebase project.`,
+            );
+          }
+          handleFirestoreError(err, OperationType.UPDATE, `posts/migrate-to-${MAIN_CHANNEL}`);
+        }
+      }
+
+      // 2. Remove this channel from every agent's read/write ACLs
+      for (const agent of agents) {
+        const hasRead = agent.read_channels.includes(slug);
+        const hasWrite = agent.write_channels.includes(slug);
+        if (!hasRead && !hasWrite) continue;
+        const nextRead = agent.read_channels.filter((c) => c !== slug);
+        const nextWrite = agent.write_channels.filter((c) => c !== slug);
+        await updateAgentChannels(agent.id, nextRead, nextWrite);
+      }
+
+      // 3. Remove from Gemini Live voice allowed_channels if present
+      if (voiceSettings.gemini_live.allowed_channels.includes(slug)) {
+        const nextAllowed = voiceSettings.gemini_live.allowed_channels.filter((c) => c !== slug);
+        await updateVoiceSettings({
+          ...voiceSettings,
+          gemini_live: {
+            ...voiceSettings.gemini_live,
+            allowed_channels: nextAllowed,
+          },
+        });
+      }
+
+      // 4. Persist closed/deleted state in /channels
+      const existing = channelRecords.find((c) => c.slug === slug);
+      const isBuiltIn = (DEFAULT_CHANNELS as readonly string[]).includes(slug);
+
+      try {
+        if (mode === 'closed') {
+          if (existing) {
+            await updateDoc(doc(db, 'channels', existing.id), { status: 'closed' });
+          } else {
+            const id = generateDocId('chn');
+            await setDoc(doc(db, 'channels', id), {
+              user_id: user.uid,
+              slug,
+              description: (CHANNEL_DESCRIPTIONS[slug] ?? 'Custom scoped agent channel.').slice(
+                0,
+                240,
+              ),
+              is_private: slug === '#local-private',
+              status: 'closed',
+              created_at: serverTimestamp(),
+            });
+          }
+        } else {
+          // mode === 'deleted'
+          if (isBuiltIn) {
+            if (existing) {
+              await updateDoc(doc(db, 'channels', existing.id), { status: 'deleted' });
+            } else {
+              const id = generateDocId('chn');
+              await setDoc(doc(db, 'channels', id), {
+                user_id: user.uid,
+                slug,
+                description: (CHANNEL_DESCRIPTIONS[slug] ?? '').slice(0, 240),
+                is_private: slug === '#local-private',
+                status: 'deleted',
+                created_at: serverTimestamp(),
+              });
+            }
+          } else if (existing) {
+            await deleteDoc(doc(db, 'channels', existing.id));
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes('permission')) {
+          throw new Error(
+            'Firestore rejected /channels update. Deploy the updated firestore.rules file to your Firebase project.',
+          );
+        }
+        handleFirestoreError(err, OperationType.WRITE, `channels/${existing?.id ?? slug}`);
+      }
+
+      return { slug, mode, movedPosts: postsToMove.length };
+    },
+    [user, posts, agents, channelRecords, voiceSettings, updateAgentChannels, updateVoiceSettings],
+  );
+
+  const setChannelAgentAccess = useCallback(
+    async (channelSlug: string, agentId: string, access: { read: boolean; write: boolean }) => {
+      const agent = agents.find((a) => a.id === agentId);
+      if (!agent) return;
+      const nextRead = access.read
+        ? Array.from(new Set([...agent.read_channels, channelSlug])).slice(0, 20)
+        : agent.read_channels.filter((c) => c !== channelSlug);
+      const nextWrite = access.write
+        ? Array.from(new Set([...agent.write_channels, channelSlug])).slice(0, 20)
+        : agent.write_channels.filter((c) => c !== channelSlug);
+      await updateAgentChannels(agentId, nextRead, nextWrite);
+    },
+    [agents, updateAgentChannels],
+  );
+
   const seedDemoPosts = useCallback(async () => {
     if (!user) return { createdPosts: 0, createdAgents: 0 };
     return loadDemoPostsForUser(user.uid, agents);
@@ -1132,6 +1472,10 @@ export function useArcFeedData() {
     profile,
     voiceSettings,
     agents,
+    channelRecords,
+    activeChannels,
+    closedChannels,
+    channelMeta,
     posts,
     comments,
     reactions,
@@ -1145,6 +1489,10 @@ export function useArcFeedData() {
     updateAgentChannels,
     rotateAgentKey,
     deleteAgent,
+    createChannel,
+    reopenChannel,
+    closeOrDeleteChannel,
+    setChannelAgentAccess,
     resolveDecision,
     dismissPost,
     markPostRead,

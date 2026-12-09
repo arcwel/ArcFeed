@@ -229,6 +229,22 @@ service cloud.firestore {
         data.created_at is timestamp;
     }
 
+    function isValidChannelDoc(data) {
+      return data.keys().hasAll([
+          'user_id', 'slug', 'description', 'is_private', 'status', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'user_id', 'slug', 'description', 'is_private', 'status', 'created_at'
+        ]) &&
+        isValidId(data.user_id) &&
+        data.user_id == request.auth.uid &&
+        isValidChannelString(data.slug) &&
+        data.description is string && data.description.size() <= 240 &&
+        data.is_private is bool &&
+        data.status in ['active', 'closed', 'deleted'] &&
+        data.created_at is timestamp;
+    }
+
     // =========================================================================
     // Collection Rules
     // =========================================================================
@@ -250,6 +266,24 @@ service cloud.firestore {
           'global_instructions', 'compiled_preferences', 'quiet_hours', 'voice_settings'
         ]);
       allow delete: if false;
+    }
+
+    match /channels/{channelId} {
+      allow get: if isSignedIn() && isValidId(channelId) && existing().user_id == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(channelId) &&
+        isValidChannelDoc(incoming()) &&
+        incoming().created_at == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(channelId) &&
+        isValidChannelDoc(incoming()) &&
+        existing().user_id == request.auth.uid &&
+        incoming().user_id == existing().user_id &&
+        incoming().slug == existing().slug &&
+        incoming().created_at == existing().created_at &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['description', 'is_private', 'status']);
+      allow delete: if isVerifiedUser() && isValidId(channelId) && existing().user_id == request.auth.uid;
     }
 
     match /agents/{agentId} {
@@ -302,6 +336,12 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['read_by_user']) &&
             incoming().status == existing().status &&
             incoming().decision_outcome == existing().decision_outcome
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['channel']) &&
+            incoming().status == existing().status &&
+            incoming().decision_outcome == existing().decision_outcome &&
+            incoming().read_by_user == existing().read_by_user
           )
         );
       allow delete: if isVerifiedUser() && isValidId(postId) && existing().user_id == request.auth.uid;

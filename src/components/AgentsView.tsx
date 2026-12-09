@@ -31,6 +31,7 @@ import { CameraUploadIcon } from './ArcIcons';
 interface AgentsViewProps {
   agents: AgentRecord[];
   posts: PostRecord[];
+  availableChannels?: string[];
   customAvatars: Record<string, string>;
   onRequestBotAvatarUpload: (agentId: string) => void;
   onResetBotAvatar: (agentId: string) => void;
@@ -55,6 +56,7 @@ const PLATFORMS: AgentPlatform[] = ['claude', 'gemini', 'local_t3', 'muse'];
 export const AgentsView: React.FC<AgentsViewProps> = ({
   agents,
   posts,
+  availableChannels: managedChannels,
   customAvatars,
   onRequestBotAvatarUpload,
   onResetBotAvatar,
@@ -82,7 +84,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
   ]);
   const [writeChannels, setWriteChannels] = useState<string[]>(['#work-projects']);
   const [customChannel, setCustomChannel] = useState('');
-  const [availableChannels, setAvailableChannels] = useState<string[]>([...DEFAULT_CHANNELS]);
+  const [extraChannels, setExtraChannels] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -124,8 +126,8 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
       return;
     }
     setFormError(null);
-    if (!availableChannels.includes(withHash)) {
-      setAvailableChannels((prev) => [...prev, withHash]);
+    if (!extraChannels.includes(withHash)) {
+      setExtraChannels((prev) => [...prev, withHash]);
     }
     setCustomChannel('');
   };
@@ -284,9 +286,12 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
     }
   };
 
+  const baseChannels =
+    managedChannels && managedChannels.length > 0 ? managedChannels : [...DEFAULT_CHANNELS];
   const allChannels = Array.from(
     new Set([
-      ...availableChannels,
+      ...baseChannels,
+      ...extraChannels,
       ...agents.flatMap((a) => [...a.read_channels, ...a.write_channels]),
     ]),
   );

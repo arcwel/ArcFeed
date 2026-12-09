@@ -7,7 +7,7 @@
 export interface DirtyDozenCase {
   id: number;
   name: string;
-  collection: 'users' | 'agents' | 'posts' | 'comments' | 'reactions';
+  collection: 'users' | 'agents' | 'channels' | 'posts' | 'comments' | 'reactions';
   operation: 'get' | 'list' | 'create' | 'update';
   expected: 'PERMISSION_DENIED';
   payload: Record<string, unknown>;
@@ -144,6 +144,31 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
     expected: 'PERMISSION_DENIED',
     payload: {
       api_key_hash: 'arc_live_plaintext_secret_key',
+    },
+  },
+  {
+    id: 13,
+    name: 'Invalid Channel Slug Injection',
+    collection: 'channels',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    payload: {
+      user_id: 'self_uid',
+      slug: 'INVALID CHANNEL!!',
+      description: 'Bad slug',
+      is_private: false,
+      status: 'active',
+    },
+  },
+  {
+    id: 14,
+    name: 'Post Channel Migration Coupled With Unauthorized Status Mutate',
+    collection: 'posts',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    payload: {
+      channel: '#main',
+      status: 'active',
     },
   },
 ];

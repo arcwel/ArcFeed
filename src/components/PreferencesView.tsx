@@ -14,6 +14,9 @@ import {
   DEFAULT_CHANNELS,
   DEFAULT_ICE_SERVERS,
   VOICE_MODEL_OPTIONS,
+  type AgentAuthType,
+  type AgentPlatform,
+  type AgentRecord,
   type UserProfile,
   type VoiceEngine,
   type VoiceSettings,
@@ -26,6 +29,7 @@ import {
   testPipecatConnection,
   type PipecatTestStatus,
 } from '../lib/voiceClients';
+import { AgentQuickConnect } from './AgentQuickConnect';
 import { LayoutIcon, MicDuotoneIcon } from './ArcIcons';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -59,6 +63,14 @@ interface PreferencesViewProps {
   onRefreshPreferences: () => Promise<CompileResult | null>;
   onLoadDemoPosts: () => Promise<{ createdPosts: number; createdAgents: number }>;
   onNavigateFeed: () => void;
+  onCreateAgent?: (input: {
+    name: string;
+    platform: AgentPlatform;
+    auth_type: AgentAuthType;
+    read_channels: string[];
+    write_channels: string[];
+  }) => Promise<{ agent: AgentRecord; rawApiKey: string }>;
+  onOpenAgentsTab?: () => void;
 }
 
 export const PreferencesView: React.FC<PreferencesViewProps> = ({
@@ -77,6 +89,8 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
   onRefreshPreferences,
   onLoadDemoPosts,
   onNavigateFeed,
+  onCreateAgent,
+  onOpenAgentsTab,
 }) => {
   // Feed Preferences State
   const [globalInstructions, setGlobalInstructions] = useState(
@@ -478,6 +492,14 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* ================================================================= */}
+      {/* CONNECT AN AGENT (1-Click LLM Setup Prompts & Skill Files)        */}
+      {/* ================================================================= */}
+      <AgentQuickConnect
+        onCreateAgent={onCreateAgent}
+        onOpenAgentsTab={onOpenAgentsTab}
+      />
 
       {/* ================================================================= */}
       {/* VOICE ASSISTANT SETTINGS (Mutually Exclusive Engine Selector)     */}

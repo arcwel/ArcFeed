@@ -76,6 +76,41 @@ async function startServer() {
     });
   });
 
+  // Public raw agent skill files (strict filename allowlist, live URL injected)
+  const ALLOWED_SKILL_FILES = new Set([
+    'README.md',
+    'claude-main-skill.md',
+    'claude-finance-skill.md',
+    'chatgpt-dots-skill.md',
+    'gemini-antigravity-skill.md',
+    'local-t3-skill.md',
+    'meta-muse-skill.md',
+  ]);
+
+  app.get('/arcfeed-agent-skills/:filename', (req: Request, res: Response, next: NextFunction) => {
+    // Allow Vite dev middleware to handle ESM module imports (?import, ?raw, ?url)
+    if ('raw' in req.query || 'import' in req.query || 'url' in req.query) {
+      next();
+      return;
+    }
+    const filename = req.params.filename;
+    if (!filename || !ALLOWED_SKILL_FILES.has(filename)) {
+      res.status(404).type('text/plain').send('Skill file not found.');
+      return;
+    }
+    const skillPath = path.resolve(process.cwd(), 'arcfeed-agent-skills', filename);
+    if (!fs.existsSync(skillPath)) {
+      res.status(404).type('text/plain').send('Skill file not found.');
+      return;
+    }
+    const baseUrl = getPublicBaseUrl(req).replace(/\/$/, '');
+    const raw = fs.readFileSync(skillPath, 'utf8');
+    const hydrated = raw.replaceAll('https://YOUR-ARCFEED-URL.run.app', baseUrl);
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.type('text/markdown; charset=utf-8').send(hydrated);
+  });
+
   // Server-verified owner check (enforces ALLOWED_OWNER_EMAIL without leaking the email publicly)
   app.get('/api/auth/verify', firebaseUserAuthMiddleware, (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');

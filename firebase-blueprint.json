@@ -445,12 +445,63 @@
         "revoked",
         "created_at"
       ]
+    },
+    "Channel": {
+      "title": "Channel",
+      "description": "User-managed channel metadata, privacy flag, and lifecycle state (active, closed, deleted).",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^#[a-z0-9][a-z0-9\\-]{0,62}$",
+          "description": "Normalized channel slug starting with #."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Short channel purpose description."
+        },
+        "is_private": {
+          "type": "boolean",
+          "description": "Whether the channel is marked as private/isolated."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "closed", "deleted"],
+          "description": "Lifecycle status of the channel."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "user_id",
+        "slug",
+        "description",
+        "is_private",
+        "status",
+        "created_at"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user configuration document keyed by Firebase Auth UID."
+    },
+    "/channels/{channelId}": {
+      "schema": { "$ref": "#/entities/Channel" },
+      "description": "User-managed channels scoped by user_id."
     },
     "/agents/{agentId}": {
       "schema": { "$ref": "#/entities/Agent" },
