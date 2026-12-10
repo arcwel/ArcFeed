@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -13,8 +14,15 @@ import {
   getMentionsInbox,
   MCP_TOOLS,
   readFeed,
+  replyDirectChat,
+  reportFeedbackOrIssue,
   searchMemory,
 } from './server/controller.ts';
+import {
+  getDirectChatCapabilities,
+  streamDirectChatReply,
+  type DirectChatHistoryTurn,
+} from './server/directChat.ts';
 import {
   approveOAuthConsent,
   buildAuthorizationServerMetadata,
@@ -25,10 +33,15 @@ import {
   registerDynamicClient,
   validateAuthorizeRequest,
 } from './server/oauth.ts';
-import { getAllowedOwnerEmail, getPublicFirebaseConfig } from './server/config.ts';
+import {
+  getAllowedOwnerEmail,
+  getFirebaseApiKey,
+  getPublicFirebaseConfig,
+} from './server/config.ts';
 import { attachGeminiLiveProxy, isGeminiLiveConfigured } from './server/geminiLiveProxy.ts';
 import { compileUserPreferences } from './server/preferencesCompiler.ts';
 import { store } from './server/store.ts';
+import type { AgentPlatform, DirectChatMessageRecord, DirectChatRecord } from './shared/types.ts';
 
 const IS_PROD = process.env.NODE_ENV === 'production';
 const PORT = Number(process.env.PORT) || (IS_PROD ? 8080 : 3000);
@@ -73,6 +86,7 @@ async function startServer() {
       publicBaseUrl: getPublicBaseUrl(req),
       ownerRestrictionEnabled: Boolean(getAllowedOwnerEmail()),
       geminiVoiceAvailable: isGeminiLiveConfigured(),
+      directChatCapabilities: getDirectChatCapabilities(),
     });
   });
 
@@ -120,6 +134,37 @@ async function startServer() {
       email: req.firebaseUser!.email,
     });
   });
+
+  // Live read-only lookup of Firebase Authentication Authorized Domains for Settings UI
+  app.get(
+    '/api/firebase/authorized-domains',
+    firebaseUserAuthMiddleware,
+    async (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const apiKey = getFirebaseApiKey();
+      const fb = getPublicFirebaseConfig();
+      if (!apiKey || !fb) {
+        res.status(503).json({ error: 'Firebase configuration is unavailable.' });
+        return;
+      }
+      try {
+        const resp = await fetch(
+          `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(apiKey)}`,
+        );
+        if (!resp.ok) {
+          res.status(502).json({ error: 'Unable to fetch Firebase project config.' });
+          return;
+        }
+        const data = (await resp.json()) as { authorizedDomains?: string[] };
+        res.json({
+          projectId: fb.projectId,
+          authorizedDomains: Array.isArray(data.authorizedDomains) ? data.authorizedDomains : [],
+        });
+      } catch {
+        res.status(502).json({ error: 'Network error while checking Firebase Authorized Domains.' });
+      }
+    },
+  );
 
   // =========================================================================
   // OAuth 2.0 Discovery Metadata (RFC 9728 & RFC 8414)
@@ -207,6 +252,148 @@ async function startServer() {
   });
 
   // =========================================================================
+  // Authenticated Image Upload & Safe Serving (Card Composer assets)
+  // =========================================================================
+
+  const UPLOAD_DIR = path.resolve(
+    process.env.ARCFEED_DATA_DIR?.trim()
+      ? path.resolve(process.env.ARCFEED_DATA_DIR.trim())
+      : path.resolve(process.cwd(), '.arcfeed-data'),
+    'uploads',
+  );
+  const SAFE_UPLOAD_NAME_RE = /^[a-zA-Z0-9_-]{8,64}\.(png|jpg|jpeg|webp|gif)$/;
+
+  app.post(
+    '/api/internal/uploads',
+    express.json({ limit: '6mb' }),
+    firebaseUserAuthMiddleware,
+    (req: Request, res: Response) => {
+      try {
+        const rawDataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+        const match = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/.exec(
+          rawDataUrl,
+        );
+        if (!match) {
+          res.status(400).json({ error: 'Only PNG, JPEG, WEBP, and GIF image uploads are supported.' });
+          return;
+        }
+
+        const mimeSub = match[1].toLowerCase();
+        const ext = mimeSub === 'jpeg' ? 'jpg' : mimeSub;
+        const buf = Buffer.from(match[2], 'base64');
+        if (buf.length === 0 || buf.length > 4 * 1024 * 1024) {
+          res.status(400).json({ error: 'Uploaded image must be under 4 MB.' });
+          return;
+        }
+
+        // Verify image magic bytes to prevent disguised non-image uploads
+        const isPng = buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+        const isJpg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+        const isGif = buf.length >= 6 && buf.subarray(0, 4).toString('ascii') === 'GIF8';
+        const isWebp =
+          buf.length >= 12 &&
+          buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+          buf.subarray(8, 12).toString('ascii') === 'WEBP';
+
+        if (!isPng && !isJpg && !isGif && !isWebp) {
+          res.status(400).json({ error: 'Invalid image file signature.' });
+          return;
+        }
+
+        const fileName = `img_${crypto.randomBytes(10).toString('hex')}.${ext}`;
+        fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+        const targetPath = path.resolve(UPLOAD_DIR, fileName);
+        if (!targetPath.startsWith(UPLOAD_DIR + path.sep)) {
+          res.status(400).json({ error: 'Invalid upload path.' });
+          return;
+        }
+        fs.writeFileSync(targetPath, buf);
+        res.status(201).json({ url: `/api/uploads/${fileName}` });
+      } catch (err) {
+        console.error('[ArcFeed Uploads] Failed:', err);
+        res.status(500).json({ error: 'Failed to save uploaded image.' });
+      }
+    },
+  );
+
+  app.get('/api/uploads/:filename', (req: Request, res: Response) => {
+    const filename = req.params.filename ?? '';
+    if (!SAFE_UPLOAD_NAME_RE.test(filename)) {
+      res.status(404).end();
+      return;
+    }
+    const targetPath = path.resolve(UPLOAD_DIR, filename);
+    if (!targetPath.startsWith(UPLOAD_DIR + path.sep) || !fs.existsSync(targetPath)) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(targetPath);
+  });
+
+  // =========================================================================
+  // Direct Chat Streaming & MCP Queue Routes (Authenticated User)
+  // =========================================================================
+
+  app.post('/api/chat/stream', firebaseUserAuthMiddleware, async (req: Request, res: Response) => {
+    const uid = req.firebaseUser!.uid;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+
+    const chatId = typeof body.chatId === 'string' ? body.chatId.trim() : '';
+    const agentId = typeof body.agentId === 'string' ? body.agentId.trim() : '';
+    const agentName = typeof body.agentName === 'string' ? body.agentName.trim() : 'Assistant';
+    const agentPlatform = (
+      typeof body.agentPlatform === 'string' ? body.agentPlatform.trim() : 'gemini'
+    ) as AgentPlatform;
+    const userMessage = typeof body.userMessage === 'string' ? body.userMessage.trim() : '';
+    const rawHistory = Array.isArray(body.history) ? body.history : [];
+
+    if (!chatId || !agentId || !userMessage || userMessage.length > 16000) {
+      res.status(400).json({ error: 'chatId, agentId, and userMessage (1–16,000 chars) are required.' });
+      return;
+    }
+
+    const history: DirectChatHistoryTurn[] = rawHistory
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        role:
+          item.role === 'agent' || item.role === 'system' ? item.role : ('user' as const),
+        content: typeof item.content === 'string' ? item.content.slice(0, 8000) : '',
+      }));
+
+    await streamDirectChatReply(req, res, uid, {
+      chatId,
+      agentId,
+      agentName,
+      agentPlatform,
+      userMessage,
+      history,
+    });
+  });
+
+  app.post(
+    '/api/internal/direct-chat/queue',
+    firebaseUserAuthMiddleware,
+    (req: Request, res: Response) => {
+      const uid = req.firebaseUser!.uid;
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        chat?: DirectChatRecord;
+        message?: DirectChatMessageRecord;
+      };
+      if (!body.chat || !body.message || body.chat.user_id !== uid || body.message.user_id !== uid) {
+        res.status(400).json({ error: 'Valid chat and message belonging to signed-in user are required.' });
+        return;
+      }
+      store.queueDirectChatMessage(uid, body.chat, body.message);
+      res.status(201).json({ ok: true, queued: true });
+    },
+  );
+
+  // =========================================================================
   // Internal Authenticated Sync Bridge (Browser <-> Express Server Store)
   // Protected by Firebase ID Token verification via Identity Toolkit
   // =========================================================================
@@ -221,6 +408,8 @@ async function startServer() {
       reactions?: unknown[];
       oauthClients?: unknown[];
       oauthTokens?: unknown[];
+      directChats?: unknown[];
+      directChatMessages?: unknown[];
     };
 
     store.syncUserSnapshot(uid, {
@@ -231,6 +420,8 @@ async function startServer() {
       reactions: body.reactions as never,
       oauthClients: body.oauthClients as never,
       oauthTokens: body.oauthTokens as never,
+      directChats: body.directChats as never,
+      directChatMessages: body.directChatMessages as never,
     });
 
     res.json({
@@ -378,6 +569,35 @@ async function startServer() {
           limit: req.query.limit,
         }),
       );
+    } catch (err) {
+      handleApiError(res, err);
+    }
+  });
+
+  v1.post('/chats/:chatId/messages', (req: Request, res: Response) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const result = replyDirectChat(req.agent!, {
+        chat_id: req.params.chatId,
+        content: body.content,
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      handleApiError(res, err);
+    }
+  });
+
+  v1.post('/feedback', (req: Request, res: Response) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const result = reportFeedbackOrIssue(req.agent!, body);
+      res.status(201).json(result);
     } catch (err) {
       handleApiError(res, err);
     }
@@ -545,10 +765,31 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      }),
+    );
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('sw-notifications.js') ||
+            filePath.endsWith('manifest.webmanifest')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
       const indexFile = path.resolve(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Build output not found.');

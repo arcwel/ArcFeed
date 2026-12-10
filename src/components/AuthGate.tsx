@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { LogIn, ShieldCheck } from 'lucide-react';
 import { signInWithGoogle } from '../firebase';
 import { useUiLayout } from '../lib/uiTheme';
@@ -13,6 +13,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ externalError }) => {
   const { uiLayout, isBento } = useUiLayout();
   const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (externalError) {
+      setSigningIn(false);
+    }
+  }, [externalError]);
 
   const handleSignIn = async () => {
     setSigningIn(true);

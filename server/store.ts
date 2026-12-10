@@ -5,6 +5,9 @@ import path from 'node:path';
 import type {
   AgentRecord,
   CommentRecord,
+  DirectChatMessageRecord,
+  DirectChatRecord,
+  IssueReportRecord,
   OAuthClientRecord,
   OAuthTokenRecord,
   PostRecord,
@@ -17,7 +20,14 @@ export type PendingMutation =
   | { id: string; kind: 'create_comment'; comment: CommentRecord }
   | { id: string; kind: 'agent_heartbeat'; agent_id: string; last_active_at: string }
   | { id: string; kind: 'create_oauth_token'; token: OAuthTokenRecord }
-  | { id: string; kind: 'update_oauth_token'; token: OAuthTokenRecord };
+  | { id: string; kind: 'update_oauth_token'; token: OAuthTokenRecord }
+  | {
+      id: string;
+      kind: 'create_direct_chat_message';
+      chat_id: string;
+      message: DirectChatMessageRecord;
+    }
+  | { id: string; kind: 'create_issue_report'; report: IssueReportRecord };
 
 export interface RegisteredDcrClient {
   client_id: string;
@@ -53,6 +63,9 @@ export interface UserNamespace {
   reactions: Record<string, ReactionRecord>;
   oauthClients: Record<string, OAuthClientRecord>;
   oauthTokens: Record<string, OAuthTokenRecord>;
+  directChats: Record<string, DirectChatRecord>;
+  directChatMessages: Record<string, DirectChatMessageRecord>;
+  issueReports: Record<string, IssueReportRecord>;
   pending: PendingMutation[];
 }
 
@@ -69,6 +82,8 @@ const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
 class ArcFeedServerStore {
   private state: PersistedState = { users: {}, dcrClients: {} };
   private authCodes = new Map<string, PendingAuthCode>();
+  private recentApiPosts = new Map<string, { post: PostRecord; expiresAt: number }>();
+  private recentApiComments = new Map<string, { comment: CommentRecord; expiresAt: number }>();
   private emitter = new EventEmitter();
   private writeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -94,6 +109,9 @@ class ArcFeedServerStore {
                 reactions: ns.reactions ?? {},
                 oauthClients: ns.oauthClients ?? {},
                 oauthTokens: ns.oauthTokens ?? {},
+                directChats: ns.directChats ?? {},
+                directChatMessages: ns.directChatMessages ?? {},
+                issueReports: ns.issueReports ?? {},
                 pending: Array.isArray(ns.pending) ? ns.pending : [],
               };
             }
@@ -142,6 +160,9 @@ class ArcFeedServerStore {
         reactions: {},
         oauthClients: {},
         oauthTokens: {},
+        directChats: {},
+        directChatMessages: {},
+        issueReports: {},
         pending: [],
       };
     }
@@ -158,6 +179,8 @@ class ArcFeedServerStore {
       reactions?: ReactionRecord[];
       oauthClients?: OAuthClientRecord[];
       oauthTokens?: OAuthTokenRecord[];
+      directChats?: DirectChatRecord[];
+      directChatMessages?: DirectChatMessageRecord[];
     },
   ): void {
     const ns = this.ensureUser(userId);
@@ -195,6 +218,17 @@ class ArcFeedServerStore {
           nextPosts[mut.post.id] = mut.post;
         }
       }
+      // Protect freshly created MCP/REST posts from stale browser tab snapshots right after ack
+      const now = Date.now();
+      for (const [postId, entry] of this.recentApiPosts.entries()) {
+        if (entry.expiresAt <= now) {
+          this.recentApiPosts.delete(postId);
+          continue;
+        }
+        if (entry.post.user_id === userId && !nextPosts[postId]) {
+          nextPosts[postId] = entry.post;
+        }
+      }
       ns.posts = nextPosts;
     }
 
@@ -207,6 +241,16 @@ class ArcFeedServerStore {
       for (const mut of ns.pending) {
         if (mut.kind === 'create_comment' && !nextComments[mut.comment.id]) {
           nextComments[mut.comment.id] = mut.comment;
+        }
+      }
+      const now = Date.now();
+      for (const [commentId, entry] of this.recentApiComments.entries()) {
+        if (entry.expiresAt <= now) {
+          this.recentApiComments.delete(commentId);
+          continue;
+        }
+        if (entry.comment.user_id === userId && !nextComments[commentId]) {
+          nextComments[commentId] = entry.comment;
         }
       }
       ns.comments = nextComments;
@@ -259,6 +303,29 @@ class ArcFeedServerStore {
         }
       }
       ns.oauthTokens = nextTokens;
+    }
+
+    if (Array.isArray(payload.directChats)) {
+      const nextChats: Record<string, DirectChatRecord> = {};
+      for (const chat of payload.directChats) {
+        if (chat.user_id !== userId) continue;
+        nextChats[chat.id] = chat;
+      }
+      ns.directChats = nextChats;
+    }
+
+    if (Array.isArray(payload.directChatMessages)) {
+      const nextMsgs: Record<string, DirectChatMessageRecord> = { ...ns.directChatMessages };
+      for (const msg of payload.directChatMessages) {
+        if (msg.user_id !== userId) continue;
+        nextMsgs[msg.id] = msg;
+      }
+      for (const mut of ns.pending) {
+        if (mut.kind === 'create_direct_chat_message' && !nextMsgs[mut.message.id]) {
+          nextMsgs[mut.message.id] = mut.message;
+        }
+      }
+      ns.directChatMessages = nextMsgs;
     }
 
     this.schedulePersist();
@@ -434,6 +501,7 @@ class ArcFeedServerStore {
   addAgentPost(post: PostRecord): void {
     const ns = this.ensureUser(post.user_id);
     ns.posts[post.id] = post;
+    this.recentApiPosts.set(post.id, { post, expiresAt: Date.now() + 90_000 });
     const mutation: PendingMutation = {
       id: `mp_${crypto.randomBytes(6).toString('hex')}`,
       kind: 'create_post',
@@ -447,6 +515,7 @@ class ArcFeedServerStore {
   addAgentComment(comment: CommentRecord): void {
     const ns = this.ensureUser(comment.user_id);
     ns.comments[comment.id] = comment;
+    this.recentApiComments.set(comment.id, { comment, expiresAt: Date.now() + 90_000 });
     const mutation: PendingMutation = {
       id: `mc_${crypto.randomBytes(6).toString('hex')}`,
       kind: 'create_comment',
@@ -455,6 +524,66 @@ class ArcFeedServerStore {
     ns.pending.push(mutation);
     this.schedulePersist();
     this.emitter.emit(`user:${comment.user_id}`, mutation);
+  }
+
+  queueDirectChatMessage(
+    userId: string,
+    chat: DirectChatRecord,
+    message: DirectChatMessageRecord,
+  ): void {
+    const ns = this.ensureUser(userId);
+    ns.directChats[chat.id] = chat;
+    ns.directChatMessages[message.id] = message;
+    this.schedulePersist();
+  }
+
+  addAgentDirectChatMessage(message: DirectChatMessageRecord): void {
+    const ns = this.ensureUser(message.user_id);
+    ns.directChatMessages[message.id] = message;
+
+    // Mark queued user messages in this thread as delivered once the agent replies
+    for (const existing of Object.values(ns.directChatMessages)) {
+      if (
+        existing.chat_id === message.chat_id &&
+        existing.role === 'user' &&
+        existing.status === 'queued'
+      ) {
+        ns.directChatMessages[existing.id] = { ...existing, status: 'delivered' };
+      }
+    }
+
+    const existingChat = ns.directChats[message.chat_id];
+    if (existingChat) {
+      ns.directChats[message.chat_id] = {
+        ...existingChat,
+        last_message_preview: message.content.replace(/\s+/g, ' ').trim().slice(0, 180),
+        message_count: existingChat.message_count + 1,
+        last_message_at: message.created_at,
+      };
+    }
+
+    const mutation: PendingMutation = {
+      id: `dcm_${crypto.randomBytes(6).toString('hex')}`,
+      kind: 'create_direct_chat_message',
+      chat_id: message.chat_id,
+      message,
+    };
+    ns.pending.push(mutation);
+    this.schedulePersist();
+    this.emitter.emit(`user:${message.user_id}`, mutation);
+  }
+
+  addAgentIssueReport(report: IssueReportRecord): void {
+    const ns = this.ensureUser(report.user_id);
+    ns.issueReports[report.id] = report;
+    const mutation: PendingMutation = {
+      id: `ir_${crypto.randomBytes(6).toString('hex')}`,
+      kind: 'create_issue_report',
+      report,
+    };
+    ns.pending.push(mutation);
+    this.schedulePersist();
+    this.emitter.emit(`user:${report.user_id}`, mutation);
   }
 
   getPendingMutations(userId: string): PendingMutation[] {
@@ -470,6 +599,36 @@ class ArcFeedServerStore {
 
   getUserNamespace(userId: string): UserNamespace {
     return this.ensureUser(userId);
+  }
+
+  getDynamicAllowedEmails(): string[] {
+    const emails = new Set<string>();
+    for (const ns of Object.values(this.state.users)) {
+      const list = ns.profile?.access_control?.allowed_emails;
+      if (Array.isArray(list)) {
+        for (const e of list) {
+          if (typeof e === 'string' && e.includes('@')) {
+            emails.add(e.trim().toLowerCase());
+          }
+        }
+      }
+    }
+    return Array.from(emails);
+  }
+
+  getDynamicAuthorizedDomains(): string[] {
+    const domains = new Set<string>();
+    for (const ns of Object.values(this.state.users)) {
+      const list = ns.profile?.access_control?.authorized_domains;
+      if (Array.isArray(list)) {
+        for (const d of list) {
+          if (typeof d === 'string' && d.trim()) {
+            domains.add(d.trim().toLowerCase());
+          }
+        }
+      }
+    }
+    return Array.from(domains);
   }
 
   subscribeUserEvents(userId: string, listener: (event: PendingMutation) => void): () => void {

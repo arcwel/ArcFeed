@@ -174,10 +174,12 @@ export async function firebaseUserAuthMiddleware(
     return;
   }
 
-  if (!isOwnerEmailAllowed(user.email, user.emailVerified)) {
+  if (!isOwnerEmailAllowed(user.email, user.emailVerified, store.getDynamicAllowedEmails())) {
+    const emailLabel = user.email || 'this account';
     res.status(403).json({
-      error:
-        'Access denied. This private ArcFeed instance is locked to its configured owner email.',
+      error: !user.emailVerified
+        ? `Access denied: ${emailLabel} is not a verified email address.`
+        : `Access denied for ${emailLabel}. This instance restricts login via ALLOWED_OWNER_EMAIL—update ALLOWED_OWNER_EMAIL in your environment/secrets (comma-separated emails supported) or add this email in Settings → Access Control.`,
       code: 'owner_email_mismatch',
     });
     return;

@@ -15,6 +15,7 @@ import {
 import {
   MAIN_CHANNEL,
   PLATFORM_META,
+  SAVED_CHANNEL,
   isValidChannel,
   normalizeChannelSlug,
   type AgentRecord,
@@ -24,7 +25,7 @@ import {
 } from '../../shared/types';
 import { useUiLayout } from '../lib/uiTheme';
 import { AgentAvatar, BotBrandMark } from './AgentAvatar';
-import { ChannelsIcon, LockDuotoneIcon } from './ArcIcons';
+import { ChannelsIcon, LockDuotoneIcon, SavedIcon } from './ArcIcons';
 
 export interface ChannelMetaEntry {
   description: string;
@@ -40,6 +41,7 @@ interface ChannelsViewProps {
   channelMeta: Record<string, ChannelMetaEntry>;
   agents: AgentRecord[];
   posts: PostRecord[];
+  savedCount?: number;
   customAvatars: Record<string, string>;
   onSelectChannel: (channel: string) => void;
   onOpenAgentsTab: () => void;
@@ -72,6 +74,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   channelMeta,
   agents,
   posts,
+  savedCount = 0,
   customAvatars,
   onSelectChannel,
   onOpenAgentsTab,
@@ -743,6 +746,55 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
         {creatorPanel}
 
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+          {/* Pinned System Channel: #saved (Strictly user-facing) */}
+          <div className="arc-card flex flex-col justify-between border-amber-400/30 p-4.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-amber-400/35 bg-amber-500/15 text-amber-300">
+                  <SavedIcon className="h-4.5 w-4.5" active />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onSelectChannel(SAVED_CHANNEL)}
+                      className="truncate font-mono text-sm font-bold text-[var(--text-primary)] hover:text-amber-300 transition-colors"
+                    >
+                      {SAVED_CHANNEL}
+                    </button>
+                    <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-300">
+                      Pinned · User Only
+                    </span>
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    Collects every saved post and bookmarked carousel slide across all channels. Agents only query saved memory via ACL-filtered search_memory.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onSelectChannel(SAVED_CHANNEL)}
+                title="Open #saved channel"
+                aria-label="Open #saved channel"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-muted)] hover:border-amber-400/50 hover:text-amber-300 transition-colors"
+              >
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-4 flex items-center justify-between border-t border-[var(--border-subtle)] pt-3 text-xs">
+              <span className="font-mono font-semibold text-[var(--text-primary)]">
+                {savedCount} saved item{savedCount === 1 ? '' : 's'}
+              </span>
+              <button
+                type="button"
+                onClick={() => onSelectChannel(SAVED_CHANNEL)}
+                className="font-semibold text-amber-300 hover:underline"
+              >
+                Open #saved →
+              </button>
+            </div>
+          </div>
+
           {activeChannels.map((channel) => {
             const meta = channelMeta[channel];
             const isMain = meta?.isMain ?? channel === MAIN_CHANNEL;
@@ -983,6 +1035,45 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
         </div>
 
         <div className="divide-y divide-[var(--border-subtle)]">
+          {/* Pinned System Channel: #saved */}
+          <div className="flex flex-col gap-3 bg-amber-500/[0.04] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-start gap-3">
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-amber-400/35 bg-amber-500/15 text-amber-300">
+                <SavedIcon className="h-4 w-4" active />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onSelectChannel(SAVED_CHANNEL)}
+                    className="font-mono text-xs font-semibold text-[var(--text-primary)] hover:text-amber-300 transition-colors"
+                  >
+                    {SAVED_CHANNEL}
+                  </button>
+                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase text-amber-300">
+                    Pinned System · User Only
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                  Automatically aggregates saved posts and bookmarked carousel slides across all channels while preserving agent ACL isolation.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 pl-11 sm:shrink-0 sm:pl-0">
+              <span className="font-mono text-xs font-semibold text-[var(--text-primary)]">
+                {savedCount} saved
+              </span>
+              <button
+                type="button"
+                onClick={() => onSelectChannel(SAVED_CHANNEL)}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-amber-400/35 bg-amber-500/12 px-2.5 font-mono text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20"
+              >
+                Open
+                <ArrowRight className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+
           {activeChannels.map((channel) => {
             const meta = channelMeta[channel];
             const isMain = meta?.isMain ?? channel === MAIN_CHANNEL;

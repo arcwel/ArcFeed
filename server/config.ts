@@ -110,17 +110,34 @@ export function getFirebaseApiKey(): string | null {
     : null;
 }
 
-export function getAllowedOwnerEmail(): string | null {
-  const raw = process.env.ALLOWED_OWNER_EMAIL?.trim().toLowerCase();
-  if (!raw || !raw.includes('@') || raw === 'you@example.com') {
-    return null;
-  }
-  return raw;
+export function isEnvOwnerLockEnabled(): boolean {
+  return process.env.ENFORCE_ALLOWED_OWNER_EMAIL?.trim().toLowerCase() === 'true';
 }
 
-export function isOwnerEmailAllowed(email: string | undefined, emailVerified: boolean): boolean {
-  const allowed = getAllowedOwnerEmail();
-  if (!allowed) return true;
+export function getAllowedOwnerEmails(): string[] {
+  if (!isEnvOwnerLockEnabled()) return [];
+  const raw = process.env.ALLOWED_OWNER_EMAIL?.trim();
+  if (!raw) return [];
+  return raw
+    .split(/[,;\s]+/)
+    .map((entry) => entry.replace(/^['"]+|['"]+$/g, '').trim().toLowerCase())
+    .filter((entry) => entry.includes('@') && entry !== 'you@example.com');
+}
+
+export function getAllowedOwnerEmail(): string | null {
+  return getAllowedOwnerEmails()[0] ?? null;
+}
+
+export function isOwnerEmailAllowed(
+  email: string | undefined,
+  emailVerified: boolean,
+  extraAllowedEmails: string[] = [],
+): boolean {
   if (!email || !emailVerified) return false;
-  return email.trim().toLowerCase() === allowed;
+  const normalizedExtra = extraAllowedEmails
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.includes('@'));
+  const allowed = Array.from(new Set([...getAllowedOwnerEmails(), ...normalizedExtra]));
+  if (allowed.length === 0) return true;
+  return allowed.includes(email.trim().toLowerCase());
 }

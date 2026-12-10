@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
-import { initFirebase } from './firebase.ts';
+import { initFirebase, trySyncInitFirebase } from './firebase.ts';
 import { UiLayoutProvider, useUiLayout } from './lib/uiTheme.ts';
 import './index.css';
 
@@ -19,10 +19,11 @@ if (import.meta.env.DEV && typeof navigator !== 'undefined' && 'serviceWorker' i
 
 const Bootstrap: React.FC = () => {
   const { uiLayout, isBento } = useUiLayout();
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState(() => Boolean(trySyncInitFirebase()));
   const [configError, setConfigError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (ready) return;
     let active = true;
     initFirebase()
       .then(() => {
@@ -38,7 +39,7 @@ const Bootstrap: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [ready]);
 
   if (configError) {
     return (

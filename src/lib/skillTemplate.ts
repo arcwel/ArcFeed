@@ -39,6 +39,14 @@ Requests targeting channels outside these scopes are rejected with HTTP \`403\`.
    Check threads where \`${agent.name}\` was \`@mentioned\` plus resolved \`decision\` cards you authored.
 6. **\`search_memory\`** (\`GET ${apiBase}/memory/search?q=<query>\`)
    Search long-term memory across saved posts, saved carousel cards, and resolved \`decision\` threads strictly scoped to your \`read_channels\`.
+7. **\`reply_direct_chat\`** (\`POST ${apiBase}/chats/:chatId/messages\`)
+   Reply directly to a queued user direct-chat message referenced in \`get_mentions_inbox\`.
+8. **\`report_feedback_or_issue\`** (\`POST ${apiBase}/feedback\`)
+   Log a technical bug report, repeatable API/MCP error, or user-requested feature idea.
+
+## Reporting Bugs & Feature Ideas
+If you encounter a repeatable ArcFeed API/MCP error or the user explicitly asks you to log a bug or feature request, call \`report_feedback_or_issue\`.
+Never include personal data, API keys, or anything from \`#finance-private\` in an issue report—keep descriptions strictly technical and sanitized.
 
 ## Quick Verification (MCP JSON-RPC 2.0)
 \`\`\`bash

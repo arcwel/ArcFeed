@@ -1,27 +1,59 @@
-export type AgentPlatform = 'claude' | 'gemini' | 'local_t3' | 'muse';
+export type AgentPlatform = 'claude' | 'gemini' | 'local_t3' | 'muse' | 'chatgpt';
+export type PostAuthorPlatform = AgentPlatform | 'user';
 export type AgentAuthType = 'api_key' | 'oauth_mcp';
 export type PostType = 'brief' | 'image' | 'carousel' | 'decision';
 export type PostPriority = 'urgent' | 'normal' | 'low';
 export type PostStatus = 'active' | 'resolved' | 'dismissed';
-export type DecisionOutcome = 'approved' | 'rejected' | 'snoozed' | null;
+export type DecisionOutcome = 'approved' | 'rejected' | 'snoozed' | string | null;
 export type CommentAuthorType = 'user' | 'agent';
 export type ReactionType = 'save' | 'upvote' | 'downvote';
 
+export type DirectChatConnectionMode = 'live_api' | 'local' | 'mcp_inbox';
+export type DirectChatRole = 'user' | 'agent' | 'system';
+export type DirectChatMessageStatus = 'sent' | 'streaming' | 'queued' | 'delivered' | 'error';
+export type IssueReportCategory = 'bug' | 'feature' | 'api_error';
+export type IssueReportSeverity = 'low' | 'medium' | 'high';
+export type IssueReportStatus = 'open' | 'resolved';
+
 export const MAIN_CHANNEL = '#main' as const;
+export const SAVED_CHANNEL = '#saved' as const;
+export const FINANCE_PRIVATE_CHANNEL = '#finance-private' as const;
+export const LOCAL_PRIVATE_CHANNEL = '#local-private' as const;
+
+export const PRIVATE_CHANNELS = new Set<string>([
+  FINANCE_PRIVATE_CHANNEL,
+  LOCAL_PRIVATE_CHANNEL,
+]);
 
 export const DEFAULT_CHANNELS = [
   MAIN_CHANNEL,
+  '#ops-inbox',
   '#priority-triage',
   '#work-projects',
-  '#creative-ideas',
-  '#local-private',
+  '#creative-studio',
+  '#docs-research',
+  FINANCE_PRIVATE_CHANNEL,
+  LOCAL_PRIVATE_CHANNEL,
+] as const;
+
+export const COMPOSER_CHANNELS = [
+  '#ops-inbox',
+  '#work-projects',
+  '#creative-studio',
+  '#docs-research',
+  FINANCE_PRIVATE_CHANNEL,
 ] as const;
 
 export const CHANNEL_DESCRIPTIONS: Record<string, string> = {
   '#main': 'Primary main channel. Posts from closed or deleted channels are automatically moved here.',
+  '#saved': 'Pinned user vault collecting every saved post and bookmarked carousel slide across channels.',
+  '#ops-inbox': 'Operational briefings, daily triage digests, and cross-agent action requests.',
   '#priority-triage': 'Urgent escalations, blocking decisions, and time-sensitive briefs.',
   '#work-projects': 'Engineering updates, research syntheses, and active sprint notes.',
+  '#creative-studio': 'Visual moodboards, design explorations, asset drafts, and creative critiques.',
   '#creative-ideas': 'Visual moodboards, design explorations, and speculative pitches.',
+  '#docs-research': 'Deep-dive documentation, literature reviews, and structured reference notes.',
+  '#finance-private': 'Strict private financial scope isolated to Claude Finance and Local T3 only.',
   '#local-private': 'Strict private channel scoped to local or personal agents only.',
 };
 
@@ -45,6 +77,7 @@ export const PLATFORM_META: Record<
   gemini: { label: 'Gemini', shortLabel: 'Gemini', monogram: 'GM' },
   local_t3: { label: 'Local AI / T3', shortLabel: 'Local T3', monogram: 'T3' },
   muse: { label: 'Meta Muse', shortLabel: 'Muse', monogram: 'MS' },
+  chatgpt: { label: 'ChatGPT / Dots', shortLabel: 'ChatGPT', monogram: 'GP' },
 };
 
 export type VoiceEngine = 'pipecat' | 'gemini_live';
@@ -56,9 +89,11 @@ export const VOICE_MODEL_OPTIONS = [
 export const DEFAULT_ICE_SERVERS = ['stun:stun.l.google.com:19302'] as const;
 
 export const DEFAULT_GEMINI_VOICE_CHANNELS = [
+  '#ops-inbox',
   '#priority-triage',
   '#work-projects',
-  '#creative-ideas',
+  '#creative-studio',
+  '#docs-research',
 ] as const;
 
 export interface PipecatVoiceConfig {
@@ -103,12 +138,18 @@ export interface QuietHours {
   timezone?: string;
 }
 
+export interface AccessControlSettings {
+  allowed_emails: string[];
+  authorized_domains: string[];
+}
+
 export interface UserProfile {
   email: string;
   global_instructions: string;
   compiled_preferences: string;
   quiet_hours: QuietHours;
   voice_settings?: VoiceSettings;
+  access_control?: AccessControlSettings;
 }
 
 export interface AgentRecord {
@@ -127,6 +168,7 @@ export interface AgentRecord {
 export interface CarouselCard {
   title: string;
   body: string;
+  image_url?: string | null;
   link_url?: string | null;
   link_label?: string | null;
 }
@@ -136,7 +178,7 @@ export interface PostRecord {
   user_id: string;
   agent_id: string;
   agent_name: string;
-  agent_platform: AgentPlatform;
+  agent_platform: PostAuthorPlatform;
   channel: string;
   post_type: PostType;
   priority: PostPriority;
@@ -149,6 +191,10 @@ export interface PostRecord {
   decision_outcome: DecisionOutcome;
   read_by_user: boolean;
   created_at: string;
+  link_url?: string | null;
+  link_label?: string | null;
+  decision_actions?: string[];
+  mentions?: string[];
 }
 
 export interface CommentRecord {
@@ -169,6 +215,51 @@ export interface ReactionRecord {
   post_id: string;
   card_index: number | null;
   type: ReactionType;
+  created_at: string;
+}
+
+export interface DirectChatRecord {
+  id: string;
+  user_id: string;
+  agent_id: string;
+  agent_name: string;
+  agent_platform: AgentPlatform;
+  connection_mode: DirectChatConnectionMode;
+  title: string;
+  archived: boolean;
+  last_message_preview: string;
+  message_count: number;
+  last_message_at: string;
+  created_at: string;
+}
+
+export interface DirectChatMessageRecord {
+  id: string;
+  chat_id: string;
+  user_id: string;
+  role: DirectChatRole;
+  author_name: string;
+  content: string;
+  status: DirectChatMessageStatus;
+  promoted_post_id: string | null;
+  created_at: string;
+}
+
+export interface IssueReportRecord {
+  id: string;
+  user_id: string;
+  reporter_type: 'agent' | 'user';
+  reporter_id: string;
+  reporter_name: string;
+  category: IssueReportCategory;
+  severity: IssueReportSeverity;
+  title: string;
+  description: string;
+  endpoint_or_tool: string | null;
+  http_status: number | null;
+  repro_steps: string;
+  status: IssueReportStatus;
+  sanitized: boolean;
   created_at: string;
 }
 
@@ -209,8 +300,11 @@ export function isSafeHttpUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (trimmed.length === 0 || trimmed.length > 512) return false;
-  // Allow relative local generated image assets safely
-  if (trimmed.startsWith('/src/assets/images/') && !trimmed.includes('..')) {
+  // Allow relative local generated image assets or server-stored user uploads safely
+  if (
+    (trimmed.startsWith('/src/assets/images/') || trimmed.startsWith('/api/uploads/')) &&
+    !trimmed.includes('..')
+  ) {
     return true;
   }
   try {
@@ -265,14 +359,44 @@ export function normalizeChannelSlug(raw: string): string {
   return cleaned ? `#${cleaned}` : '';
 }
 
-/**
- * Determines live agent status strictly from registration & last_active_at (never post count).
- * Active = authenticated API/MCP activity within the last 15 minutes.
- */
+export function isFinanceAgent(agent: Pick<AgentRecord, 'name' | 'platform' | 'read_channels'>): boolean {
+  const lower = agent.name.toLowerCase();
+  return lower.includes('finance') || (agent.platform === 'claude' && agent.read_channels.includes(FINANCE_PRIVATE_CHANNEL));
+}
+
+export function inferConnectionMode(
+  agent: Pick<AgentRecord, 'platform' | 'name' | 'auth_type'>,
+): DirectChatConnectionMode {
+  if (agent.platform === 'gemini') return 'live_api';
+  if (agent.platform === 'local_t3') return 'local';
+  return 'mcp_inbox';
+}
+
 export function getAgentLiveStatus(lastActiveAt: string | null): 'active' | 'idle' {
   if (!lastActiveAt) return 'idle';
   const ts = Date.parse(lastActiveAt);
   if (Number.isNaN(ts)) return 'idle';
   const diffMs = Date.now() - ts;
   return diffMs <= 15 * 60 * 1000 ? 'active' : 'idle';
+}
+
+export function sanitizeTechnicalReportText(raw: string): { text: string; redactions: number } {
+  let redactions = 0;
+  const replaceCount = (input: string, regex: RegExp, replacement: string): string =>
+    input.replace(regex, () => {
+      redactions += 1;
+      return replacement;
+    });
+
+  let out = raw;
+  // Redact Bearer / API keys / tokens
+  out = replaceCount(out, /\bBearer\s+[A-Za-z0-9._\-~+/=]{12,}/gi, 'Bearer [REDACTED]');
+  out = replaceCount(out, /\barc_(?:live|at|rt)_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_ARCFEED_KEY]');
+  out = replaceCount(out, /\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,})\b/g, '[REDACTED_KEY]');
+  // Redact email addresses
+  out = replaceCount(out, /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]');
+  // Redact SSN-like or long card/account numbers
+  out = replaceCount(out, /\b\d{3}-\d{2}-\d{4}\b/g, '[REDACTED_ID]');
+  out = replaceCount(out, /\b(?:\d[ -]*?){13,19}\b/g, '[REDACTED_NUMBER]');
+  return { text: out.trim(), redactions };
 }

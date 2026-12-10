@@ -1,13 +1,23 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type Auth,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 
 export interface PublicFirebaseConfig {
   apiKey: string;
@@ -24,11 +34,18 @@ export interface RuntimeAppConfig {
   publicBaseUrl: string;
   ownerRestrictionEnabled: boolean;
   geminiVoiceAvailable: boolean;
+  directChatCapabilities?: {
+    geminiAvailable: boolean;
+    anthropicAvailable: boolean;
+    serverLocalAiAvailable: boolean;
+  };
 }
 
 export let db: Firestore;
 export let auth: Auth;
 export let googleProvider: GoogleAuthProvider;
+
+const RUNTIME_CONFIG_CACHE_KEY = 'arcfeed_runtime_config_v1';
 
 let cachedRuntimeConfig: RuntimeAppConfig | null = null;
 let initPromise: Promise<RuntimeAppConfig> | null = null;
@@ -37,56 +54,145 @@ export function getRuntimeConfig(): RuntimeAppConfig | null {
   return cachedRuntimeConfig;
 }
 
+function readCachedRuntimeConfig(): RuntimeAppConfig | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(RUNTIME_CONFIG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RuntimeAppConfig>;
+    const fb = parsed.firebase;
+    if (!fb || !fb.apiKey || !fb.authDomain || !fb.projectId || !fb.appId) return null;
+    return {
+      firebase: fb,
+      publicBaseUrl: parsed.publicBaseUrl || window.location.origin,
+      ownerRestrictionEnabled: Boolean(parsed.ownerRestrictionEnabled),
+      geminiVoiceAvailable: Boolean(parsed.geminiVoiceAvailable),
+      directChatCapabilities: parsed.directChatCapabilities,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedRuntimeConfig(config: RuntimeAppConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(RUNTIME_CONFIG_CACHE_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function initializeSdkFromConfig(runtimeConfig: RuntimeAppConfig): void {
+  const fb = runtimeConfig.firebase;
+  const app: FirebaseApp = getApps().length
+    ? getApp()
+    : initializeApp({
+        apiKey: fb.apiKey,
+        authDomain: fb.authDomain,
+        projectId: fb.projectId,
+        appId: fb.appId,
+        ...(fb.storageBucket ? { storageBucket: fb.storageBucket } : {}),
+        ...(fb.messagingSenderId ? { messagingSenderId: fb.messagingSenderId } : {}),
+      });
+
+  const dbId =
+    fb.firestoreDatabaseId && fb.firestoreDatabaseId !== '(default)'
+      ? fb.firestoreDatabaseId
+      : undefined;
+
+  // Enable IndexedDB persistent local cache so PWA repeat opens render immediately from disk
+  try {
+    const cacheSettings = {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+    };
+    db = dbId ? initializeFirestore(app, cacheSettings, dbId) : initializeFirestore(app, cacheSettings);
+  } catch {
+    // Already initialized or IndexedDB unavailable (e.g. private browsing) — fall back safely
+    db = dbId ? getFirestore(app, dbId) : getFirestore(app);
+  }
+
+  auth = getAuth(app);
+  googleProvider = new GoogleAuthProvider();
+  googleProvider.setCustomParameters({ prompt: 'select_account' });
+  // Complete any pending redirect sign-in (e.g. from iOS PWA standalone mode)
+  void getRedirectResult(auth).catch(() => {});
+  cachedRuntimeConfig = runtimeConfig;
+}
+
+async function fetchRemoteRuntimeConfig(): Promise<RuntimeAppConfig> {
+  const resp = await fetch('/api/config', { cache: 'no-store' });
+  const data = (await resp.json()) as Partial<RuntimeAppConfig> & { error?: string };
+
+  if (!resp.ok || !data.firebase) {
+    throw new Error(
+      data.error ||
+        'ArcFeed server did not return Firebase client configuration from /api/config.',
+    );
+  }
+
+  const fb = data.firebase;
+  if (!fb.apiKey || !fb.authDomain || !fb.projectId || !fb.appId) {
+    throw new Error(
+      'Incomplete Firebase config from /api/config. Set FIREBASE_API_KEY, FIREBASE_AUTH_DOMAIN, FIREBASE_PROJECT_ID, and FIREBASE_APP_ID.',
+    );
+  }
+
+  return {
+    firebase: fb,
+    publicBaseUrl: data.publicBaseUrl || window.location.origin,
+    ownerRestrictionEnabled: Boolean(data.ownerRestrictionEnabled),
+    geminiVoiceAvailable: Boolean(data.geminiVoiceAvailable),
+    directChatCapabilities: data.directChatCapabilities,
+  };
+}
+
+/**
+ * Synchronous fast-path for repeat PWA launches: initializes Firebase immediately
+ * from cached public config (0ms network wait) and refreshes /api/config in background.
+ */
+export function trySyncInitFirebase(): RuntimeAppConfig | null {
+  if (cachedRuntimeConfig) return cachedRuntimeConfig;
+  const cached = readCachedRuntimeConfig();
+  if (!cached) return null;
+
+  initializeSdkFromConfig(cached);
+
+  // Refresh public metadata (e.g. geminiVoiceAvailable, ownerRestrictionEnabled) in background
+  void fetchRemoteRuntimeConfig()
+    .then((fresh) => {
+      const sameProject =
+        fresh.firebase.projectId === cached.firebase.projectId &&
+        fresh.firebase.firestoreDatabaseId === cached.firebase.firestoreDatabaseId;
+      writeCachedRuntimeConfig(fresh);
+      if (sameProject) {
+        cachedRuntimeConfig = fresh;
+      }
+    })
+    .catch(() => {
+      // Offline or cold-start delay — cached config keeps PWA running instantly
+    });
+
+  return cached;
+}
+
 export async function initFirebase(): Promise<RuntimeAppConfig> {
   if (cachedRuntimeConfig) return cachedRuntimeConfig;
+  const syncReady = trySyncInitFirebase();
+  if (syncReady) return syncReady;
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    const resp = await fetch('/api/config', { cache: 'no-store' });
-    const data = (await resp.json()) as Partial<RuntimeAppConfig> & { error?: string };
+    const runtimeConfig = await fetchRemoteRuntimeConfig();
+    writeCachedRuntimeConfig(runtimeConfig);
+    initializeSdkFromConfig(runtimeConfig);
 
-    if (!resp.ok || !data.firebase) {
-      throw new Error(
-        data.error ||
-          'ArcFeed server did not return Firebase client configuration from /api/config.',
-      );
-    }
-
-    const fb = data.firebase;
-    if (!fb.apiKey || !fb.authDomain || !fb.projectId || !fb.appId) {
-      throw new Error(
-        'Incomplete Firebase config from /api/config. Set FIREBASE_API_KEY, FIREBASE_AUTH_DOMAIN, FIREBASE_PROJECT_ID, and FIREBASE_APP_ID.',
-      );
-    }
-
-    const app: FirebaseApp = getApps().length
-      ? getApp()
-      : initializeApp({
-          apiKey: fb.apiKey,
-          authDomain: fb.authDomain,
-          projectId: fb.projectId,
-          appId: fb.appId,
-          ...(fb.storageBucket ? { storageBucket: fb.storageBucket } : {}),
-          ...(fb.messagingSenderId ? { messagingSenderId: fb.messagingSenderId } : {}),
-        });
-
-    db =
-      fb.firestoreDatabaseId && fb.firestoreDatabaseId !== '(default)'
-        ? getFirestore(app, fb.firestoreDatabaseId)
-        : getFirestore(app);
-    auth = getAuth(app);
-    googleProvider = new GoogleAuthProvider();
-
-    const runtimeConfig: RuntimeAppConfig = {
-      firebase: fb,
-      publicBaseUrl: data.publicBaseUrl || window.location.origin,
-      ownerRestrictionEnabled: Boolean(data.ownerRestrictionEnabled),
-      geminiVoiceAvailable: Boolean(data.geminiVoiceAvailable),
-    };
-    cachedRuntimeConfig = runtimeConfig;
-
-    // Non-blocking connectivity check
-    void testConnection();
+    // Non-blocking startup connectivity check (deferred so it never delays first paint)
+    setTimeout(() => {
+      void testConnection();
+    }, 2000);
 
     return runtimeConfig;
   })();
@@ -186,8 +292,59 @@ export async function verifyOwnerAccess(
   }
 }
 
+export function formatGoogleSignInError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
+  if (code === 'auth/unauthorized-domain') {
+    return `Google sign-in is blocked on "${host}" because this hostname is not in Firebase Authorized Domains. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (code === 'auth/popup-closed-by-user') {
+    return 'Google sign-in window was closed before completing login. Try again.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Google Sign-In is disabled in Firebase Authentication. Enable the Google provider in Firebase Console → Authentication → Sign-in method.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while contacting Google Sign-In. Check your connection or ad/tracker blocker and try again.';
+  }
+  return err instanceof Error ? err.message : 'Unable to sign in with Google.';
+}
+
 export async function signInWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+  const isInIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
+  try {
+    return await signInWithPopup(auth, googleProvider);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    if (
+      !isInIframe &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw new Error(formatGoogleSignInError(err));
+  }
 }
 
 export async function logOut() {

@@ -9,7 +9,8 @@
 6. Every `comment` and `reaction` must reference an existing `post` owned by the same `request.auth.uid`.
 7. Once a `post` transitions out of `status: "active"` to `"resolved"` or `"dismissed"`, its `status` and `decision_outcome` are terminally locked and cannot be mutated again. Channel reassignment (`channel` field only, e.g. migrating posts to `#main` on channel close/delete) is permitted strictly without modifying any other field.
 8. Every `allow list` query enforces `resource.data.user_id == request.auth.uid` directly inside the ruleset—never trusting client-side filters.
-9. Channel slugs must match `^#[a-z0-9][a-z0-9\-]{0,62}$`, `slug` is immutable after creation, and `status` is strictly enumerated to `active`, `closed`, or `deleted`.
+9. Channel slugs must match `^#[a-z0-9][a-z0-9\-]{0,62}$`, `slug` is immutable after creation, `status` is strictly enumerated to `active`, `closed`, or `deleted`, and the `#saved` system channel cannot be created as a channel document or posted into directly.
+10. Every `direct_chats/{chatId}` document is strictly owner-isolated (`user_id == request.auth.uid`) with immutable `agent_id`, `agent_platform`, and `created_at`. Every subcollection `direct_chats/{chatId}/messages/{messageId}` enforces a parent ownership gate (`get(...direct_chats/$(chatId)).data.user_id == request.auth.uid`) and restricts updates strictly to content/status finalization or `promoted_post_id` linkage.
 
 ## 2. The Dirty Dozen Payloads (Expected: PERMISSION_DENIED)
 1. **Cross-Tenant Agent Spoofing (`agents` create):** `{ "user_id": "victim_uid", "name": "Rogue", ... }`

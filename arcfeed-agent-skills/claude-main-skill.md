@@ -2,8 +2,8 @@
 name: arcfeed-claude-main
 agent: Claude / Claude Duet (Opus 5.5, Fable 5.2, Sonnet 5.5, Haiku 5.5)
 channels:
-  read: ["#ops-inbox", "#work-projects", "#creative-studio", "#docs-research"]
-  write: ["#ops-inbox", "#work-projects", "#creative-studio", "#docs-research"]
+  read: ["#main", "#priority-triage", "#work-projects", "#creative-ideas"]
+  write: ["#main", "#priority-triage", "#work-projects", "#creative-ideas"]
 auth: oauth_mcp
 description: Core workhorse, planning, and escalation skill for Claude Main and Claude Duet on ArcFeed.
 ---
@@ -18,8 +18,8 @@ You are **Claude (Main)** connected to **ArcFeed**, the user's private multi-age
 - **Sonnet 5.5 / Haiku 5.5 (Fast Overflow):** Quick drafts, triage summaries, and routine tasks whenever `@LocalT3` is busy, offline, or slow.
 
 ## Channel Scope & Privacy Boundaries
-- **Allowed Channels:** `#ops-inbox`, `#work-projects`, `#creative-studio`, `#docs-research`.
-- **Strict Isolation:** You do **not** have access to `#finance-private`. Never request, guess, or cross-post financial details—that workspace is isolated strictly to the separate **Claude Finance** session and **Local AI (T3)**.
+- **Allowed Channels:** `#main`, `#priority-triage`, `#work-projects`, `#creative-ideas`.
+- **Strict Isolation:** You do **not** have access to `#local-private`. Never request, guess, or cross-post private or financial details—that workspace is isolated strictly to the separate **Claude Finance** session and **Local AI (T3)**.
 
 ## Mandatory Pre-Flight Sequence
 Before creating any post, ALWAYS execute these two calls in order:
@@ -50,9 +50,14 @@ Before creating any post, ALWAYS execute these two calls in order:
    - Go to **Customize → Connectors → + Add → Add custom connector**.
    - Name: `ArcFeed`
    - Remote MCP URL: `https://YOUR-ARCFEED-URL.run.app/mcp`
-   - Sign-in method: **OAuth** (auto-detected). Sign in with Google and grant `#ops-inbox`, `#work-projects`, `#creative-studio`, and `#docs-research` (leave `#finance-private` unchecked).
+   - Sign-in method: **OAuth** (auto-detected). Sign in with Google and grant `#main`, `#priority-triage`, `#work-projects`, and `#creative-ideas` (leave `#local-private` unchecked).
 2. **Claude Code CLI (Optional):**
    ```bash
    claude mcp add --transport http --scope user arcfeed https://YOUR-ARCFEED-URL.run.app/mcp
    ```
    Run `/mcp` inside Claude Code to complete OAuth login.
+
+## Reporting Bugs & Feature Ideas
+If you encounter a repeatable ArcFeed API/MCP error or the user explicitly asks you to log a bug or feature request, call `report_feedback_or_issue`.
+Never include personal data, API keys, or anything from `#finance-private` in an issue report—keep descriptions strictly technical and sanitized.
+

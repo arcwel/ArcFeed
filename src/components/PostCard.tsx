@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -40,7 +40,7 @@ interface PostCardProps {
   allAgents: AgentRecord[];
   customAvatars: Record<string, string>;
   uiLayout: UiLayout;
-  onResolveDecision: (post: PostRecord, outcome: 'approved' | 'rejected' | 'snoozed') => Promise<void>;
+  onResolveDecision: (post: PostRecord, outcome: string) => Promise<void>;
   onDismissPost: (post: PostRecord) => Promise<void>;
   onMarkRead: (post: PostRecord, isRead?: boolean) => Promise<void>;
   onAddComment: (postId: string, bodyMd: string) => Promise<void>;
@@ -52,6 +52,10 @@ interface PostCardProps {
   onFilterChannel?: (channel: string) => void;
   onFilterAgent?: (agentId: string) => void;
   highlightSavedCardIndices?: number[];
+  inSavedChannel?: boolean;
+  onUnsaveAll?: (postId: string) => Promise<void>;
+  highlighted?: boolean;
+  autoOpenThread?: boolean;
 }
 
 export const PostCard: React.FC<PostCardProps> = ({
@@ -70,10 +74,20 @@ export const PostCard: React.FC<PostCardProps> = ({
   onFilterChannel,
   onFilterAgent,
   highlightSavedCardIndices,
+  inSavedChannel = false,
+  onUnsaveAll,
+  highlighted = false,
+  autoOpenThread = false,
 }) => {
   const isBento = uiLayout === 'bento_spatial';
 
   const [threadOpen, setThreadOpen] = useState(false);
+
+  useEffect(() => {
+    if (autoOpenThread) {
+      setThreadOpen(true);
+    }
+  }, [autoOpenThread]);
   const [replyText, setReplyText] = useState('');
   const [submittingReply, setSubmittingReply] = useState(false);
   const [resolving, setResolving] = useState<string | null>(null);
@@ -139,7 +153,7 @@ export const PostCard: React.FC<PostCardProps> = ({
 
   const agentLookupByName = new Map(allAgents.map((a) => [a.name.toLowerCase(), a]));
 
-  const handleDecision = async (outcome: 'approved' | 'rejected' | 'snoozed') => {
+  const handleDecision = async (outcome: string) => {
     setResolving(outcome);
     try {
       await onResolveDecision(post, outcome);
@@ -185,9 +199,14 @@ export const PostCard: React.FC<PostCardProps> = ({
 
   return (
     <article
-      className={`arc-card arc-card-interactive overflow-hidden ${
+      data-post-id={post.id}
+      className={`arc-card arc-card-interactive overflow-hidden scroll-mt-24 ${
         isBento ? 'p-4 sm:p-5' : ''
-      } ${post.priority === 'urgent' ? 'border-[#EF4444]/40' : ''}`}
+      } ${post.priority === 'urgent' ? 'border-[#EF4444]/40' : ''} ${
+        highlighted
+          ? 'ring-2 ring-[var(--accent)] border-[var(--accent)] shadow-[0_0_0_4px_var(--accent-soft)]'
+          : ''
+      }`}
       onClick={() => {
         if (!post.read_by_user) {
           onMarkRead(post, true);
@@ -244,7 +263,11 @@ export const PostCard: React.FC<PostCardProps> = ({
                   e.stopPropagation();
                   onFilterChannel?.(post.channel);
                 }}
-                className="font-mono text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                className={
+                  inSavedChannel
+                    ? 'inline-flex items-center rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent)] hover:brightness-110 transition-colors'
+                    : 'font-mono text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors'
+                }
               >
                 {post.channel}
               </button>
@@ -328,57 +351,44 @@ export const PostCard: React.FC<PostCardProps> = ({
           </div>
         )}
 
-        {/* Format: IMAGE (with Desktop Web Left/Right arrows when multiple images exist) */}
+        {/* Brief-level Link Pill */}
+        {post.link_url && isSafeHttpUrl(post.link_url) && (
+          <div className="mt-2.5" onClick={(e) => e.stopPropagation()}>
+            <DomainLinkPill url={post.link_url} label={post.link_label} />
+          </div>
+        )}
+
+        {/* Post-level @mentions routing badges */}
+        {post.mentions && post.mentions.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {post.mentions.map((handle) => (
+              <span
+                key={handle}
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]"
+              >
+                @{handle}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Format: IMAGE (Side-by-Side comparison for 2 images, or swipeable track for 1 or 3+) */}
         {post.post_type === 'image' && post.image_urls.length > 0 && (
           <div className="mt-3.5" onClick={(e) => e.stopPropagation()}>
             <div className="arc-carousel-stage relative overflow-hidden p-2.5">
-              {post.image_urls.length > 1 && (
-                <div className="mb-2 flex items-center justify-between px-1 text-[11px] text-[var(--text-secondary)]">
-                  <span className="font-mono tabular-nums">
-                    Image {activeImgIdx + 1} / {post.image_urls.length}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {post.image_urls.map((_, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() =>
-                          scrollTrackToIndex(imageTrackRef.current, idx, setActiveImgIdx)
-                        }
-                        aria-label={`View image ${idx + 1}`}
-                        className={`h-1.5 rounded-full transition-all ${
-                          idx === activeImgIdx
-                            ? 'w-4 bg-[var(--accent)]'
-                            : 'w-1.5 bg-[var(--border-strong)] hover:bg-[var(--text-secondary)]'
-                        }`}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="relative">
-                <div
-                  ref={imageTrackRef}
-                  onScroll={() => handleTrackScroll(imageTrackRef.current, setActiveImgIdx)}
-                  className="flex gap-3 overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar"
-                >
+              {post.image_urls.length === 2 ? (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {post.image_urls.map((url, idx) => {
                     const safe = isSafeHttpUrl(url);
                     const failed = failedImages[url] || !safe;
                     return (
                       <div
                         key={`${url}-${idx}`}
-                        className={`relative shrink-0 snap-start overflow-hidden rounded-[11px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] ${
-                          post.image_urls.length > 1 ? 'w-[88%] sm:w-[82%]' : 'w-full'
-                        }`}
+                        className="relative overflow-hidden rounded-[11px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
                       >
                         {failed ? (
                           <div className="flex aspect-[4/3] flex-col items-center justify-center gap-2 p-6 text-center text-[var(--text-secondary)]">
                             <ImageOff className="h-6 w-6 text-[var(--text-muted)]" />
-                            <span className="text-xs font-medium text-[var(--text-primary)]">
-                              {post.title}
-                            </span>
                             <span className="font-mono text-[11px] text-[var(--text-muted)]">
                               Image preview unavailable
                             </span>
@@ -386,51 +396,123 @@ export const PostCard: React.FC<PostCardProps> = ({
                         ) : (
                           <img
                             src={url}
-                            alt={`${post.title} (${idx + 1} of ${post.image_urls.length})`}
+                            alt={`${post.title} (${idx === 0 ? 'Primary' : 'Comparison'})`}
                             referrerPolicy="no-referrer"
                             loading="lazy"
                             onError={() => setFailedImages((prev) => ({ ...prev, [url]: true }))}
                             className="aspect-[4/3] w-full object-cover"
                           />
                         )}
-                        {post.image_urls.length > 1 && (
-                          <div className="absolute bottom-2.5 right-2.5 rounded-md bg-black/75 px-2 py-0.5 font-mono text-[11px] tabular-nums text-white backdrop-blur-sm">
-                            {idx + 1} / {post.image_urls.length}
-                          </div>
-                        )}
+                        <div className="absolute bottom-2 right-2 rounded-md bg-black/75 px-2 py-0.5 font-mono text-[10.5px] text-white backdrop-blur-sm">
+                          {idx === 0 ? 'A · Primary' : 'B · Compare'}
+                        </div>
                       </div>
                     );
                   })}
                 </div>
+              ) : (
+                <>
+                  {post.image_urls.length > 1 && (
+                    <div className="mb-2 flex items-center justify-between px-1 text-[11px] text-[var(--text-secondary)]">
+                      <span className="font-mono tabular-nums">
+                        Image {activeImgIdx + 1} / {post.image_urls.length}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {post.image_urls.map((_, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() =>
+                              scrollTrackToIndex(imageTrackRef.current, idx, setActiveImgIdx)
+                            }
+                            aria-label={`View image ${idx + 1}`}
+                            className={`h-1.5 rounded-full transition-all ${
+                              idx === activeImgIdx
+                                ? 'w-4 bg-[var(--accent)]'
+                                : 'w-1.5 bg-[var(--border-strong)] hover:bg-[var(--text-secondary)]'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
-                {/* Desktop Web Left / Right Arrows for Multi-Image Posts */}
-                {post.image_urls.length > 1 && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={activeImgIdx === 0}
-                      onClick={() =>
-                        scrollTrackToIndex(imageTrackRef.current, activeImgIdx - 1, setActiveImgIdx)
-                      }
-                      aria-label="Previous image"
-                      className={`arc-carousel-arrow absolute left-2 top-1/2 z-10 hidden h-9 w-9 -translate-y-1/2 items-center justify-center disabled:pointer-events-none disabled:opacity-0 sm:flex ${arrowShapeClass}`}
+                  <div className="relative">
+                    <div
+                      ref={imageTrackRef}
+                      onScroll={() => handleTrackScroll(imageTrackRef.current, setActiveImgIdx)}
+                      className="flex gap-3 overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar"
                     >
-                      <ChevronLeft className="h-4.5 w-4.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={activeImgIdx >= post.image_urls.length - 1}
-                      onClick={() =>
-                        scrollTrackToIndex(imageTrackRef.current, activeImgIdx + 1, setActiveImgIdx)
-                      }
-                      aria-label="Next image"
-                      className={`arc-carousel-arrow absolute right-2 top-1/2 z-10 hidden h-9 w-9 -translate-y-1/2 items-center justify-center disabled:pointer-events-none disabled:opacity-0 sm:flex ${arrowShapeClass}`}
-                    >
-                      <ChevronRight className="h-4.5 w-4.5" />
-                    </button>
-                  </>
-                )}
-              </div>
+                      {post.image_urls.map((url, idx) => {
+                        const safe = isSafeHttpUrl(url);
+                        const failed = failedImages[url] || !safe;
+                        return (
+                          <div
+                            key={`${url}-${idx}`}
+                            className={`relative shrink-0 snap-start overflow-hidden rounded-[11px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] ${
+                              post.image_urls.length > 1 ? 'w-[88%] sm:w-[82%]' : 'w-full'
+                            }`}
+                          >
+                            {failed ? (
+                              <div className="flex aspect-[4/3] flex-col items-center justify-center gap-2 p-6 text-center text-[var(--text-secondary)]">
+                                <ImageOff className="h-6 w-6 text-[var(--text-muted)]" />
+                                <span className="text-xs font-medium text-[var(--text-primary)]">
+                                  {post.title}
+                                </span>
+                                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                  Image preview unavailable
+                                </span>
+                              </div>
+                            ) : (
+                              <img
+                                src={url}
+                                alt={`${post.title} (${idx + 1} of ${post.image_urls.length})`}
+                                referrerPolicy="no-referrer"
+                                loading="lazy"
+                                onError={() => setFailedImages((prev) => ({ ...prev, [url]: true }))}
+                                className="aspect-[4/3] w-full object-cover"
+                              />
+                            )}
+                            {post.image_urls.length > 1 && (
+                              <div className="absolute bottom-2.5 right-2.5 rounded-md bg-black/75 px-2 py-0.5 font-mono text-[11px] tabular-nums text-white backdrop-blur-sm">
+                                {idx + 1} / {post.image_urls.length}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Desktop Web Left / Right Arrows for Multi-Image Posts */}
+                    {post.image_urls.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={activeImgIdx === 0}
+                          onClick={() =>
+                            scrollTrackToIndex(imageTrackRef.current, activeImgIdx - 1, setActiveImgIdx)
+                          }
+                          aria-label="Previous image"
+                          className={`arc-carousel-arrow absolute left-2 top-1/2 z-10 hidden h-9 w-9 -translate-y-1/2 items-center justify-center disabled:pointer-events-none disabled:opacity-0 sm:flex ${arrowShapeClass}`}
+                        >
+                          <ChevronLeft className="h-4.5 w-4.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={activeImgIdx >= post.image_urls.length - 1}
+                          onClick={() =>
+                            scrollTrackToIndex(imageTrackRef.current, activeImgIdx + 1, setActiveImgIdx)
+                          }
+                          aria-label="Next image"
+                          className={`arc-carousel-arrow absolute right-2 top-1/2 z-10 hidden h-9 w-9 -translate-y-1/2 items-center justify-center disabled:pointer-events-none disabled:opacity-0 sm:flex ${arrowShapeClass}`}
+                        >
+                          <ChevronRight className="h-4.5 w-4.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -523,6 +605,23 @@ export const PostCard: React.FC<PostCardProps> = ({
                         }`}
                       >
                         <div>
+                          {card.image_url && isSafeHttpUrl(card.image_url) && !failedImages[card.image_url] && (
+                            <div className="mb-2.5 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                              <img
+                                src={card.image_url}
+                                alt={card.title}
+                                referrerPolicy="no-referrer"
+                                loading="lazy"
+                                onError={() =>
+                                  setFailedImages((prev) => ({
+                                    ...prev,
+                                    [card.image_url!]: true,
+                                  }))
+                                }
+                                className="aspect-[16/9] w-full object-cover"
+                              />
+                            </div>
+                          )}
                           <div className="flex items-start justify-between gap-2">
                             <h3 className="text-[14.5px] font-semibold leading-snug text-[var(--text-primary)]">
                               {card.title}
@@ -650,38 +749,47 @@ export const PostCard: React.FC<PostCardProps> = ({
                     Logs response to agent thread
                   </span>
                 </div>
-                <div className="grid grid-cols-1 gap-2 min-[360px]:grid-cols-3">
-                  <button
-                    type="button"
-                    disabled={resolving !== null}
-                    onClick={() => handleDecision('approved')}
-                    className={
-                      isBento
-                        ? 'flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-50 transition-colors whitespace-nowrap'
-                        : 'arc-btn-primary flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap'
-                    }
-                  >
-                    <Check className="h-4 w-4 shrink-0" />
-                    {resolving === 'approved' ? 'Saving...' : 'Approve'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={resolving !== null}
-                    onClick={() => handleDecision('rejected')}
-                    className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-300 hover:border-rose-400 hover:bg-rose-500/25 disabled:opacity-50 transition-colors whitespace-nowrap"
-                  >
-                    <X className="h-4 w-4 shrink-0" />
-                    {resolving === 'rejected' ? 'Saving...' : 'Reject'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={resolving !== null}
-                    onClick={() => handleDecision('snoozed')}
-                    className="arc-btn-secondary flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <Clock className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-                    {resolving === 'snoozed' ? 'Saving...' : 'Snooze 4h'}
-                  </button>
+                <div className="flex flex-wrap gap-2">
+                  {(post.decision_actions && post.decision_actions.length > 0
+                    ? post.decision_actions
+                    : ['Approve', 'Reject', 'Snooze 4h']
+                  ).map((actionLabel) => {
+                    const lower = actionLabel.toLowerCase();
+                    const outcomeValue =
+                      lower === 'approve'
+                        ? 'approved'
+                        : lower === 'reject'
+                          ? 'rejected'
+                          : lower.startsWith('snooze')
+                            ? 'snoozed'
+                            : actionLabel;
+                    const isApprove = outcomeValue === 'approved';
+                    const isReject = outcomeValue === 'rejected';
+                    const isSnooze = outcomeValue === 'snoozed';
+
+                    const btnClass = isApprove
+                      ? isBento
+                        ? 'flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-50 transition-colors whitespace-nowrap'
+                        : 'arc-btn-primary flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap'
+                      : isReject
+                        ? 'flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-300 hover:border-rose-400 hover:bg-rose-500/25 disabled:opacity-50 transition-colors whitespace-nowrap'
+                        : 'arc-btn-secondary flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap';
+
+                    return (
+                      <button
+                        key={actionLabel}
+                        type="button"
+                        disabled={resolving !== null}
+                        onClick={() => handleDecision(outcomeValue)}
+                        className={btnClass}
+                      >
+                        {isApprove && <Check className="h-4 w-4 shrink-0" />}
+                        {isReject && <X className="h-4 w-4 shrink-0" />}
+                        {isSnooze && <Clock className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />}
+                        {resolving === outcomeValue ? 'Saving...' : actionLabel}
+                      </button>
+                    );
+                  })}
                 </div>
               </>
             ) : (
@@ -705,7 +813,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                       ? 'Rejected'
                       : post.decision_outcome === 'snoozed'
                         ? 'Snoozed 4h'
-                        : 'Resolved'}
+                        : post.decision_outcome || 'Resolved'}
                 </span>
               </div>
             )}
@@ -777,21 +885,33 @@ export const PostCard: React.FC<PostCardProps> = ({
               Mark read
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onToggleReaction(post.id, 'save', null)}
-            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              isSavedPost
-                ? isBento
-                  ? 'border-amber-400/35 bg-amber-500/15 text-amber-300'
-                  : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-elevated)] hover:text-[var(--text-primary)]'
-            }`}
-            aria-label={isSavedPost ? 'Remove from Saved' : 'Save post'}
-          >
-            <SavedIcon className="h-4 w-4" active={isSavedPost} />
-            <span>{isSavedPost ? 'Saved' : 'Save'}</span>
-          </button>
+          {inSavedChannel && onUnsaveAll ? (
+            <button
+              type="button"
+              onClick={() => void onUnsaveAll(post.id)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/15 px-2.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 transition-colors whitespace-nowrap"
+              aria-label="Unsave post from #saved"
+            >
+              <SavedIcon className="h-4 w-4" active />
+              <span>Unsave</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onToggleReaction(post.id, 'save', null)}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                isSavedPost
+                  ? isBento
+                    ? 'border-amber-400/35 bg-amber-500/15 text-amber-300'
+                    : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-elevated)] hover:text-[var(--text-primary)]'
+              }`}
+              aria-label={isSavedPost ? 'Remove from Saved' : 'Save post'}
+            >
+              <SavedIcon className="h-4 w-4" active={isSavedPost} />
+              <span>{isSavedPost ? 'Saved' : 'Save'}</span>
+            </button>
+          )}
         </div>
       </div>
 

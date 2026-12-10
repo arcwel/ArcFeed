@@ -21,20 +21,36 @@ import {
   DEFAULT_GEMINI_VOICE_CHANNELS,
   DEFAULT_ICE_SERVERS,
   DEFAULT_VOICE_SETTINGS,
+  FINANCE_PRIVATE_CHANNEL,
   MAIN_CHANNEL,
+  PRIVATE_CHANNELS,
+  SAVED_CHANNEL,
   isValidChannel,
   normalizeChannelSlug,
   parseMentions,
+  sanitizeTechnicalReportText,
   slugifyAgentHandle,
+  type AccessControlSettings,
   type AgentAuthType,
   type AgentPlatform,
   type AgentRecord,
+  type CarouselCard,
   type ChannelRecord,
   type ChannelStatus,
   type CommentRecord,
+  type DirectChatConnectionMode,
+  type DirectChatMessageRecord,
+  type DirectChatRecord,
+  type IssueReportCategory,
+  type IssueReportRecord,
+  type IssueReportSeverity,
+  type IssueReportStatus,
   type OAuthClientRecord,
   type OAuthTokenRecord,
+  type PostAuthorPlatform,
+  type PostPriority,
   type PostRecord,
+  type PostType,
   type ReactionRecord,
   type ReactionType,
   type UserProfile,
@@ -59,12 +75,17 @@ interface PendingMutation {
     | 'create_comment'
     | 'agent_heartbeat'
     | 'create_oauth_token'
-    | 'update_oauth_token';
+    | 'update_oauth_token'
+    | 'create_direct_chat_message'
+    | 'create_issue_report';
   post?: PostRecord;
   comment?: CommentRecord;
   agent_id?: string;
   last_active_at?: string;
   token?: OAuthTokenRecord;
+  chat_id?: string;
+  message?: DirectChatMessageRecord;
+  report?: IssueReportRecord;
 }
 
 function toIsoString(val: unknown): string | null {
@@ -143,14 +164,27 @@ export function useArcFeedData() {
   const [reactions, setReactions] = useState<ReactionRecord[]>([]);
   const [oauthClients, setOauthClients] = useState<OAuthClientRecord[]>([]);
   const [oauthTokens, setOauthTokens] = useState<OAuthTokenRecord[]>([]);
+  const [directChats, setDirectChats] = useState<DirectChatRecord[]>([]);
+  const [issueReports, setIssueReports] = useState<IssueReportRecord[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [refreshingPreferences, setRefreshingPreferences] = useState(false);
   const [lastCompiledAt, setLastCompiledAt] = useState<string | null>(null);
   const [preferenceActivityCount, setPreferenceActivityCount] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
   const syncingIdsRef = useRef<Set<string>>(new Set());
+  const loadedCollectionsRef = useRef({
+    agents: false,
+    posts: false,
+    comments: false,
+    reactions: false,
+    oauthClients: false,
+    oauthTokens: false,
+    directChats: false,
+  });
   const compilingPrefsRef = useRef(false);
   const activityCountRef = useRef(0);
   const latestDataRef = useRef<{
@@ -177,6 +211,7 @@ export function useArcFeedData() {
         setReactions([]);
         setOauthClients([]);
         setOauthTokens([]);
+        setDirectChats([]);
         setDataLoading(false);
         return;
       }
@@ -279,11 +314,32 @@ export function useArcFeedData() {
       where('user_id', '==', uid),
       limit(50),
     );
+    const directChatsQ = query(
+      collection(db, 'direct_chats'),
+      where('user_id', '==', uid),
+      limit(100),
+    );
+    const issueReportsQ = query(
+      collection(db, 'issue_reports'),
+      where('user_id', '==', uid),
+      limit(100),
+    );
 
-    let loadedStreams = 0;
-    const markLoaded = () => {
-      loadedStreams++;
-      if (loadedStreams >= 7) setDataLoading(false);
+    let postsLoaded = false;
+    const markPostsLoaded = () => {
+      if (!postsLoaded) {
+        postsLoaded = true;
+        setDataLoading(false);
+      }
+    };
+    loadedCollectionsRef.current = {
+      agents: false,
+      posts: false,
+      comments: false,
+      reactions: false,
+      oauthClients: false,
+      oauthTokens: false,
+      directChats: false,
     };
 
     const unsubChannels = onSnapshot(
@@ -306,10 +362,8 @@ export function useArcFeedData() {
           })
           .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
         setChannelRecords(list);
-        markLoaded();
       },
       (err) => {
-        markLoaded();
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.toLowerCase().includes('permission')) {
           console.warn(
@@ -341,8 +395,8 @@ export function useArcFeedData() {
             };
           })
           .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+        loadedCollectionsRef.current.agents = true;
         setAgents(list);
-        markLoaded();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'agents'),
     );
@@ -358,7 +412,7 @@ export function useArcFeedData() {
               user_id: String(raw.user_id),
               agent_id: String(raw.agent_id),
               agent_name: String(raw.agent_name),
-              agent_platform: raw.agent_platform as AgentPlatform,
+              agent_platform: raw.agent_platform as PostAuthorPlatform,
               channel: String(raw.channel),
               post_type: raw.post_type,
               priority: raw.priority,
@@ -371,13 +425,23 @@ export function useArcFeedData() {
               decision_outcome: raw.decision_outcome ?? null,
               read_by_user: Boolean(raw.read_by_user),
               created_at: toIsoString(raw.created_at) ?? new Date().toISOString(),
+              ...(raw.link_url ? { link_url: String(raw.link_url) } : {}),
+              ...(raw.link_label ? { link_label: String(raw.link_label) } : {}),
+              ...(Array.isArray(raw.decision_actions)
+                ? { decision_actions: raw.decision_actions.map(String) }
+                : {}),
+              ...(Array.isArray(raw.mentions) ? { mentions: raw.mentions.map(String) } : {}),
             };
           })
           .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+        loadedCollectionsRef.current.posts = true;
         setPosts(list);
-        markLoaded();
+        markPostsLoaded();
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'posts'),
+      (err) => {
+        markPostsLoaded();
+        handleFirestoreError(err, OperationType.LIST, 'posts');
+      },
     );
 
     const unsubComments = onSnapshot(
@@ -399,8 +463,8 @@ export function useArcFeedData() {
             };
           })
           .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+        loadedCollectionsRef.current.comments = true;
         setComments(list);
-        markLoaded();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'comments'),
     );
@@ -419,8 +483,8 @@ export function useArcFeedData() {
             created_at: toIsoString(raw.created_at) ?? new Date().toISOString(),
           };
         });
+        loadedCollectionsRef.current.reactions = true;
         setReactions(list);
-        markLoaded();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'reactions'),
     );
@@ -443,8 +507,8 @@ export function useArcFeedData() {
             created_at: toIsoString(raw.created_at) ?? new Date().toISOString(),
           };
         });
+        loadedCollectionsRef.current.oauthClients = true;
         setOauthClients(list);
-        markLoaded();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'oauth_clients'),
     );
@@ -467,10 +531,86 @@ export function useArcFeedData() {
             created_at: toIsoString(raw.created_at) ?? new Date().toISOString(),
           };
         });
+        loadedCollectionsRef.current.oauthTokens = true;
         setOauthTokens(list);
-        markLoaded();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'oauth_tokens'),
+    );
+
+    const unsubDirectChats = onSnapshot(
+      directChatsQ,
+      (snap) => {
+        const list: DirectChatRecord[] = snap.docs
+          .map((d) => {
+            const raw = d.data();
+            return {
+              id: d.id,
+              user_id: String(raw.user_id),
+              agent_id: String(raw.agent_id),
+              agent_name: String(raw.agent_name),
+              agent_platform: raw.agent_platform as AgentPlatform,
+              connection_mode: (raw.connection_mode as DirectChatConnectionMode) || 'mcp_inbox',
+              title: String(raw.title || 'New conversation'),
+              archived: Boolean(raw.archived),
+              last_message_preview: String(raw.last_message_preview ?? ''),
+              message_count: typeof raw.message_count === 'number' ? raw.message_count : 0,
+              last_message_at:
+                toIsoString(raw.last_message_at) ??
+                toIsoString(raw.created_at) ??
+                new Date().toISOString(),
+              created_at: toIsoString(raw.created_at) ?? new Date().toISOString(),
+            };
+          })
+          .sort((a, b) => Date.parse(b.last_message_at) - Date.parse(a.last_message_at));
+        loadedCollectionsRef.current.directChats = true;
+        setDirectChats(list);
+      },
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes('permission')) {
+          console.warn('[ArcFeed] Firestore rules for /direct_chats need deployment.');
+          return;
+        }
+        handleFirestoreError(err, OperationType.LIST, 'direct_chats');
+      },
+    );
+
+    const unsubIssueReports = onSnapshot(
+      issueReportsQ,
+      (snap) => {
+        const list: IssueReportRecord[] = snap.docs
+          .map((d) => {
+            const raw = d.data();
+            return {
+              id: d.id,
+              user_id: String(raw.user_id),
+              reporter_type: (raw.reporter_type === 'user' ? 'user' : 'agent') as 'agent' | 'user',
+              reporter_id: String(raw.reporter_id ?? ''),
+              reporter_name: String(raw.reporter_name ?? 'Agent'),
+              category: (raw.category as IssueReportCategory) || 'bug',
+              severity: (raw.severity as IssueReportSeverity) || 'medium',
+              title: String(raw.title ?? ''),
+              description: String(raw.description ?? ''),
+              endpoint_or_tool:
+                typeof raw.endpoint_or_tool === 'string' ? raw.endpoint_or_tool : null,
+              http_status: typeof raw.http_status === 'number' ? raw.http_status : null,
+              repro_steps: String(raw.repro_steps ?? ''),
+              status: (raw.status === 'resolved' ? 'resolved' : 'open') as IssueReportStatus,
+              sanitized: Boolean(raw.sanitized),
+              created_at: toIsoString(raw.created_at) ?? new Date().toISOString(),
+            };
+          })
+          .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+        setIssueReports(list);
+      },
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes('permission')) {
+          console.warn('[ArcFeed] Firestore rules for /issue_reports need deployment.');
+          return;
+        }
+        handleFirestoreError(err, OperationType.LIST, 'issue_reports');
+      },
     );
 
     return () => {
@@ -481,6 +621,8 @@ export function useArcFeedData() {
       unsubReactions();
       unsubOauthClients();
       unsubOauthTokens();
+      unsubDirectChats();
+      unsubIssueReports();
     };
   }, [authReady, uid]);
 
@@ -513,6 +655,12 @@ export function useArcFeedData() {
               decision_outcome: null,
               read_by_user: false,
               created_at: serverTimestamp(),
+              ...(p.link_url ? { link_url: p.link_url.slice(0, 512) } : {}),
+              ...(p.link_label ? { link_label: p.link_label.slice(0, 120) } : {}),
+              ...(p.decision_actions?.length
+                ? { decision_actions: p.decision_actions.slice(0, 6) }
+                : {}),
+              ...(p.mentions?.length ? { mentions: p.mentions.slice(0, 15) } : {}),
             });
             ackIds.push(mut.id);
           } else if (
@@ -567,6 +715,56 @@ export function useArcFeedData() {
               expires_at: t.expires_at,
             });
             ackIds.push(mut.id);
+          } else if (
+            mut.kind === 'create_direct_chat_message' &&
+            mut.message &&
+            mut.chat_id &&
+            mut.message.user_id === user.uid
+          ) {
+            const m = mut.message;
+            await setDoc(doc(db, 'direct_chats', mut.chat_id, 'messages', m.id), {
+              chat_id: mut.chat_id,
+              user_id: user.uid,
+              role: m.role,
+              author_name: m.author_name.slice(0, 80),
+              content: m.content.slice(0, 16000),
+              status: m.status,
+              promoted_post_id: m.promoted_post_id ?? null,
+              created_at: serverTimestamp(),
+            });
+            const chatSnap = await getDoc(doc(db, 'direct_chats', mut.chat_id));
+            if (chatSnap.exists()) {
+              const currentCount = Number(chatSnap.data().message_count ?? 0);
+              await updateDoc(doc(db, 'direct_chats', mut.chat_id), {
+                last_message_preview: m.content.replace(/\s+/g, ' ').trim().slice(0, 180),
+                message_count: currentCount + 1,
+                last_message_at: serverTimestamp(),
+              });
+            }
+            ackIds.push(mut.id);
+          } else if (
+            mut.kind === 'create_issue_report' &&
+            mut.report &&
+            mut.report.user_id === user.uid
+          ) {
+            const r = mut.report;
+            await setDoc(doc(db, 'issue_reports', r.id), {
+              user_id: user.uid,
+              reporter_type: r.reporter_type,
+              reporter_id: r.reporter_id,
+              reporter_name: r.reporter_name.slice(0, 80),
+              category: r.category,
+              severity: r.severity,
+              title: r.title.slice(0, 200),
+              description: r.description.slice(0, 4000),
+              endpoint_or_tool: r.endpoint_or_tool ? r.endpoint_or_tool.slice(0, 160) : null,
+              http_status: typeof r.http_status === 'number' ? r.http_status : null,
+              repro_steps: (r.repro_steps ?? '').slice(0, 2000),
+              status: r.status === 'resolved' ? 'resolved' : 'open',
+              sanitized: Boolean(r.sanitized),
+              created_at: serverTimestamp(),
+            });
+            ackIds.push(mut.id);
           }
         } catch (err) {
           console.error('[ArcFeedBridge] Failed to flush mutation:', mut.id, err);
@@ -599,6 +797,16 @@ export function useArcFeedData() {
     if (!authReady || !user || dataLoading) return;
     const timer = setTimeout(async () => {
       try {
+        const loaded = loadedCollectionsRef.current;
+        const syncPayload: Record<string, unknown> = { profile };
+        if (loaded.agents) syncPayload.agents = agents;
+        if (loaded.posts) syncPayload.posts = posts;
+        if (loaded.comments) syncPayload.comments = comments;
+        if (loaded.reactions) syncPayload.reactions = reactions;
+        if (loaded.oauthClients) syncPayload.oauthClients = oauthClients;
+        if (loaded.oauthTokens) syncPayload.oauthTokens = oauthTokens;
+        if (loaded.directChats) syncPayload.directChats = directChats;
+
         const idToken = await user.getIdToken();
         const resp = await fetch('/api/internal/sync', {
           method: 'POST',
@@ -606,15 +814,7 @@ export function useArcFeedData() {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${idToken}`,
           },
-          body: JSON.stringify({
-            profile,
-            agents,
-            posts,
-            comments,
-            reactions,
-            oauthClients,
-            oauthTokens,
-          }),
+          body: JSON.stringify(syncPayload),
         });
         if (resp.ok) {
           const data = (await resp.json()) as { pending?: PendingMutation[] };
@@ -639,23 +839,48 @@ export function useArcFeedData() {
     reactions,
     oauthClients,
     oauthTokens,
+    directChats,
     applyPendingMutations,
   ]);
 
-  // 5. Subscribe to real-time SSE stream from Express server for instant external agent updates
+  // 5. Auto-reconnecting real-time SSE stream + visibility/online resume sync
   useEffect(() => {
     if (!authReady || !user) return;
-    const controller = new AbortController();
     let closed = false;
+    let activeController: AbortController | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryDelayMs = 1500;
+
+    const scheduleReconnect = () => {
+      if (closed || reconnectTimer) return;
+      const delay = retryDelayMs;
+      retryDelayMs = Math.min(retryDelayMs * 2, 15000);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!closed) void connect();
+      }, delay);
+    };
 
     const connect = async () => {
+      if (closed) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+
       try {
         const idToken = await user.getIdToken();
         const resp = await fetch('/api/internal/stream', {
           headers: { Authorization: `Bearer ${idToken}` },
           signal: controller.signal,
         });
-        if (!resp.ok || !resp.body) return;
+        if (!resp.ok || !resp.body) {
+          scheduleReconnect();
+          return;
+        }
+
+        // Connected cleanly — reset backoff and mark sync timestamp
+        retryDelayMs = 1500;
+        setLastSyncedAt(new Date().toISOString());
 
         const reader = resp.body.getReader();
         const decoder = new TextDecoder();
@@ -677,25 +902,76 @@ export function useArcFeedData() {
               const parsed = JSON.parse(dataLine.slice(6));
               if (eventName === 'pending' && Array.isArray(parsed)) {
                 await applyPendingMutations(parsed);
+                setLastSyncedAt(new Date().toISOString());
               } else if (eventName === 'mutation' && parsed) {
                 await applyPendingMutations([parsed]);
+                setLastSyncedAt(new Date().toISOString());
               }
             } catch {
               // Ignore malformed heartbeat frames
             }
           }
         }
+
+        if (!closed) scheduleReconnect();
       } catch {
-        // Closed or reconnecting silently
+        if (!closed && !controller.signal.aborted) {
+          scheduleReconnect();
+        }
       }
     };
 
-    connect();
+    const handleResume = () => {
+      if (closed || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+        return;
+      }
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      retryDelayMs = 1500;
+      void connect();
+    };
+
+    void connect();
+    window.addEventListener('online', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+
     return () => {
       closed = true;
-      controller.abort();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      activeController?.abort();
+      window.removeEventListener('online', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
     };
   }, [authReady, user, applyPendingMutations]);
+
+  // Manual or scheduled feed sync (pulls any pending external agent mutations immediately)
+  const refreshFeed = useCallback(async (): Promise<{ syncedMutations: number }> => {
+    if (!user) return { syncedMutations: 0 };
+    setIsRefreshing(true);
+    try {
+      const idToken = await user.getIdToken();
+      const resp = await fetch('/api/internal/pending', {
+        headers: { Authorization: `Bearer ${idToken}` },
+        cache: 'no-store',
+      });
+      let syncedMutations = 0;
+      if (resp.ok) {
+        const data = (await resp.json()) as { pending?: PendingMutation[] };
+        if (Array.isArray(data.pending) && data.pending.length > 0) {
+          syncedMutations = data.pending.length;
+          await applyPendingMutations(data.pending);
+        }
+      }
+      setLastSyncedAt(new Date().toISOString());
+      return { syncedMutations };
+    } catch {
+      return { syncedMutations: 0 };
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [user, applyPendingMutations]);
 
   // =========================================================================
   // Mutations
@@ -769,16 +1045,30 @@ export function useArcFeedData() {
   const updateAgentChannels = useCallback(
     async (agentId: string, readChannels: string[], writeChannels: string[]) => {
       if (!user) return;
+      const nextRead = readChannels.slice(0, 20);
+      const nextWrite = writeChannels.slice(0, 20);
       try {
         await updateDoc(doc(db, 'agents', agentId), {
-          read_channels: readChannels.slice(0, 20),
-          write_channels: writeChannels.slice(0, 20),
+          read_channels: nextRead,
+          write_channels: nextWrite,
         });
+        const idToken = await user.getIdToken();
+        const updatedAgents = agents.map((a) =>
+          a.id === agentId ? { ...a, read_channels: nextRead, write_channels: nextWrite } : a,
+        );
+        await fetch('/api/internal/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ agents: updatedAgents }),
+        }).catch(() => {});
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `agents/${agentId}`);
       }
     },
-    [user],
+    [user, agents],
   );
 
   const rotateAgentKey = useCallback(
@@ -790,12 +1080,24 @@ export function useArcFeedData() {
         await updateDoc(doc(db, 'agents', agentId), {
           api_key_hash: apiKeyHash,
         });
+        const idToken = await user.getIdToken();
+        const updatedAgents = agents.map((a) =>
+          a.id === agentId ? { ...a, api_key_hash: apiKeyHash } : a,
+        );
+        await fetch('/api/internal/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ agents: updatedAgents }),
+        }).catch(() => {});
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `agents/${agentId}`);
       }
       return rawApiKey;
     },
-    [user],
+    [user, agents],
   );
 
   const deleteAgent = useCallback(
@@ -931,21 +1233,24 @@ export function useArcFeedData() {
   );
 
   const resolveDecision = useCallback(
-    async (post: PostRecord, outcome: 'approved' | 'rejected' | 'snoozed') => {
+    async (post: PostRecord, outcome: string) => {
       if (!user || post.status !== 'active') return;
+      const cleanOutcome = outcome.trim().slice(0, 80) || 'approved';
       try {
         await updateDoc(doc(db, 'posts', post.id), {
           status: 'resolved',
-          decision_outcome: outcome,
+          decision_outcome: cleanOutcome,
           read_by_user: true,
         });
 
         const label =
-          outcome === 'approved'
+          cleanOutcome === 'approved'
             ? 'Approved'
-            : outcome === 'rejected'
+            : cleanOutcome === 'rejected'
               ? 'Rejected'
-              : 'Snoozed 4h';
+              : cleanOutcome === 'snoozed'
+                ? 'Snoozed 4h'
+                : cleanOutcome;
         const agentHandle = slugifyAgentHandle(post.agent_name);
         const commentBody = `Decision recorded: **${label}**${agentHandle ? ` (@${agentHandle})` : ''}.`;
         const commentId = generateDocId('cmt');
@@ -982,6 +1287,246 @@ export function useArcFeedData() {
       }
     },
     [user, recordPreferenceActivity],
+  );
+
+  const createUserPost = useCallback(
+    async (input: {
+      channel: string;
+      post_type: PostType;
+      priority: PostPriority;
+      title: string;
+      body_md: string;
+      source_app?: string;
+      image_urls?: string[];
+      cards?: CarouselCard[];
+      link_url?: string | null;
+      link_label?: string | null;
+      decision_actions?: string[];
+      mentions?: string[];
+    }): Promise<PostRecord> => {
+      if (!user) throw new Error('Not signed in.');
+      if (!isValidChannel(input.channel) || input.channel === SAVED_CHANNEL) {
+        throw new Error('Select a valid destination channel.');
+      }
+
+      const id = generateDocId('post');
+      const authorName = user.displayName || user.email?.split('@')[0] || 'You';
+      const title = input.title.trim().slice(0, 240);
+      if (!title) throw new Error('Title is required.');
+      const bodyMd = input.body_md.trim().slice(0, 12000);
+      const sourceApp = (input.source_app?.trim() || 'User').slice(0, 80);
+      const imageUrls = (input.image_urls ?? []).filter(Boolean).slice(0, 10);
+      const cards = (input.cards ?? []).slice(0, 10).map((c) => ({
+        title: c.title.trim().slice(0, 200),
+        body: c.body.trim().slice(0, 2000),
+        ...(c.image_url ? { image_url: c.image_url.trim().slice(0, 512) } : {}),
+        ...(c.link_url ? { link_url: c.link_url.trim().slice(0, 512) } : {}),
+        ...(c.link_label ? { link_label: c.link_label.trim().slice(0, 120) } : {}),
+      }));
+      const linkUrl = input.link_url?.trim() ? input.link_url.trim().slice(0, 512) : null;
+      const linkLabel = input.link_label?.trim() ? input.link_label.trim().slice(0, 120) : null;
+      const decisionActions = (input.decision_actions ?? [])
+        .map((a) => a.trim().slice(0, 48))
+        .filter(Boolean)
+        .slice(0, 6);
+      const mentions = Array.from(
+        new Set([
+          ...(input.mentions ?? []).map((m) => m.replace(/^@/, '').trim().toLowerCase()),
+          ...parseMentions(`${title} ${bodyMd}`),
+        ]),
+      )
+        .filter(Boolean)
+        .slice(0, 15);
+
+      const firestoreDoc: Record<string, unknown> = {
+        user_id: user.uid,
+        agent_id: `user_${user.uid.slice(0, 40)}`,
+        agent_name: authorName.slice(0, 80),
+        agent_platform: 'user',
+        channel: input.channel,
+        post_type: input.post_type,
+        priority: input.priority,
+        title,
+        body_md: bodyMd,
+        image_urls: imageUrls,
+        cards,
+        source_app: sourceApp,
+        status: 'active',
+        decision_outcome: null,
+        read_by_user: true,
+        created_at: serverTimestamp(),
+      };
+
+      if (linkUrl) firestoreDoc.link_url = linkUrl;
+      if (linkLabel) firestoreDoc.link_label = linkLabel;
+      if (decisionActions.length > 0) firestoreDoc.decision_actions = decisionActions;
+      if (mentions.length > 0) firestoreDoc.mentions = mentions;
+
+      try {
+        await setDoc(doc(db, 'posts', id), firestoreDoc);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `posts/${id}`);
+      }
+
+      const created: PostRecord = {
+        id,
+        user_id: user.uid,
+        agent_id: `user_${user.uid.slice(0, 40)}`,
+        agent_name: authorName.slice(0, 80),
+        agent_platform: 'user',
+        channel: input.channel,
+        post_type: input.post_type,
+        priority: input.priority,
+        title,
+        body_md: bodyMd,
+        image_urls: imageUrls,
+        cards,
+        source_app: sourceApp,
+        status: 'active',
+        decision_outcome: null,
+        read_by_user: true,
+        created_at: new Date().toISOString(),
+        ...(linkUrl ? { link_url: linkUrl } : {}),
+        ...(linkLabel ? { link_label: linkLabel } : {}),
+        ...(decisionActions.length > 0 ? { decision_actions: decisionActions } : {}),
+        ...(mentions.length > 0 ? { mentions } : {}),
+      };
+
+      // Sync immediately so targeted @mentioned agents see it right away in get_mentions_inbox
+      try {
+        const idToken = await user.getIdToken();
+        await fetch('/api/internal/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ posts: [created, ...posts] }),
+        });
+      } catch {
+        // Debounced effect will also mirror
+      }
+
+      return created;
+    },
+    [user, posts],
+  );
+
+  const unsavePostCompletely = useCallback(
+    async (postId: string) => {
+      if (!user) return;
+      const toRemove = reactions.filter((r) => r.post_id === postId && r.type === 'save');
+      for (const rxn of toRemove) {
+        try {
+          await deleteDoc(doc(db, 'reactions', rxn.id));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `reactions/${rxn.id}`);
+        }
+      }
+    },
+    [user, reactions],
+  );
+
+  // Direct Chat CRUD
+  const createDirectChat = useCallback(
+    async (input: {
+      agent_id: string;
+      agent_name: string;
+      agent_platform: AgentPlatform;
+      connection_mode: DirectChatConnectionMode;
+      title?: string;
+    }): Promise<DirectChatRecord> => {
+      if (!user) throw new Error('Not signed in.');
+      const id = generateDocId('chat');
+      const title = (input.title?.trim() || `Chat with ${input.agent_name}`).slice(0, 140);
+      const nowIso = new Date().toISOString();
+
+      try {
+        await setDoc(doc(db, 'direct_chats', id), {
+          user_id: user.uid,
+          agent_id: input.agent_id,
+          agent_name: input.agent_name.slice(0, 80),
+          agent_platform: input.agent_platform,
+          connection_mode: input.connection_mode,
+          title,
+          archived: false,
+          last_message_preview: '',
+          message_count: 0,
+          last_message_at: serverTimestamp(),
+          created_at: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `direct_chats/${id}`);
+      }
+
+      return {
+        id,
+        user_id: user.uid,
+        agent_id: input.agent_id,
+        agent_name: input.agent_name.slice(0, 80),
+        agent_platform: input.agent_platform,
+        connection_mode: input.connection_mode,
+        title,
+        archived: false,
+        last_message_preview: '',
+        message_count: 0,
+        last_message_at: nowIso,
+        created_at: nowIso,
+      };
+    },
+    [user],
+  );
+
+  const renameDirectChat = useCallback(
+    async (chatId: string, nextTitle: string) => {
+      if (!user) return;
+      const clean = nextTitle.trim().slice(0, 140);
+      if (!clean) return;
+      try {
+        await updateDoc(doc(db, 'direct_chats', chatId), { title: clean });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `direct_chats/${chatId}`);
+      }
+    },
+    [user],
+  );
+
+  const archiveDirectChat = useCallback(
+    async (chatId: string, archived: boolean) => {
+      if (!user) return;
+      try {
+        await updateDoc(doc(db, 'direct_chats', chatId), { archived });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `direct_chats/${chatId}`);
+      }
+    },
+    [user],
+  );
+
+  const deleteDirectChat = useCallback(
+    async (chatId: string) => {
+      if (!user) return;
+      try {
+        await deleteDoc(doc(db, 'direct_chats', chatId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `direct_chats/${chatId}`);
+      }
+    },
+    [user],
+  );
+
+  const markChatMessagePromoted = useCallback(
+    async (chatId: string, messageId: string, postId: string) => {
+      if (!user) return;
+      try {
+        await updateDoc(doc(db, 'direct_chats', chatId, 'messages', messageId), {
+          promoted_post_id: postId,
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `direct_chats/${chatId}/messages/${messageId}`);
+      }
+    },
+    [user],
   );
 
   const dismissPost = useCallback(
@@ -1161,6 +1706,73 @@ export function useArcFeedData() {
     [user],
   );
 
+  const updateAccessControl = useCallback(
+    async (next: AccessControlSettings) => {
+      if (!user) return;
+      const ownerEmail = user.email?.trim().toLowerCase() ?? '';
+      const rawEmails = [
+        ...(ownerEmail ? [ownerEmail] : []),
+        ...(Array.isArray(next.allowed_emails) ? next.allowed_emails : []),
+      ];
+      const allowed_emails = Array.from(
+        new Set(
+          rawEmails
+            .map((e) => e.trim().toLowerCase().slice(0, 254))
+            .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)),
+        ),
+      ).slice(0, 10);
+
+      const authorized_domains = Array.from(
+        new Set(
+          (Array.isArray(next.authorized_domains) ? next.authorized_domains : [])
+            .map((d) =>
+              d
+                .trim()
+                .toLowerCase()
+                .replace(/^https?:\/\//, '')
+                .replace(/[/?#].*$/, '')
+                .replace(/:\d+$/, '')
+                .slice(0, 254),
+            )
+            .filter((d) => d.length > 0 && /^[a-z0-9.-]+$/.test(d)),
+        ),
+      ).slice(0, 20);
+
+      const sanitized: AccessControlSettings = {
+        allowed_emails,
+        authorized_domains,
+      };
+
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          access_control: sanitized,
+        });
+        const nextProfile: UserProfile = profile
+          ? { ...profile, access_control: sanitized }
+          : { ...DEFAULT_PROFILE(user.email ?? 'user@arcfeed.local'), access_control: sanitized };
+        setProfile(nextProfile);
+
+        // Immediately sync updated owner emails to the Express server
+        try {
+          const idToken = await user.getIdToken();
+          await fetch('/api/internal/sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({ profile: nextProfile }),
+          });
+        } catch {
+          // Non-fatal offline tolerance; debounced sync will retry
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+      }
+    },
+    [user, profile],
+  );
+
   const voiceSettings: VoiceSettings = profile?.voice_settings
     ? sanitizeVoiceSettings(profile.voice_settings)
     : DEFAULT_VOICE_SETTINGS;
@@ -1225,7 +1837,7 @@ export function useArcFeedData() {
           rec?.description?.trim() ||
           CHANNEL_DESCRIPTIONS[slug] ||
           'Custom scoped agent channel.',
-        is_private: rec ? rec.is_private : slug === '#local-private',
+        is_private: rec ? rec.is_private : PRIVATE_CHANNELS.has(slug),
         isMain: slug === MAIN_CHANNEL,
         isBuiltIn: (DEFAULT_CHANNELS as readonly string[]).includes(slug),
         status: slug === MAIN_CHANNEL ? 'active' : (rec?.status ?? 'active'),
@@ -1233,7 +1845,7 @@ export function useArcFeedData() {
     }
 
     return {
-      activeChannels: Array.from(ordered),
+      activeChannels: Array.from(ordered).filter((slug) => slug !== SAVED_CHANNEL),
       closedChannels: closed.sort((a, b) => a.slug.localeCompare(b.slug)),
       channelMeta: meta,
     };
@@ -1248,9 +1860,11 @@ export function useArcFeedData() {
     }): Promise<{ slug: string }> => {
       if (!user) throw new Error('Not signed in.');
       const slug = normalizeChannelSlug(input.name);
-      if (!isValidChannel(slug)) {
+      if (!isValidChannel(slug) || slug === SAVED_CHANNEL) {
         throw new Error(
-          'Enter a valid channel name using letters, numbers, or hyphens (e.g. #product-launch).',
+          slug === SAVED_CHANNEL
+            ? '#saved is a reserved pinned system channel.'
+            : 'Enter a valid channel name using letters, numbers, or hyphens (e.g. #product-launch).',
         );
       }
       if (activeChannels.includes(slug)) {
@@ -1258,7 +1872,10 @@ export function useArcFeedData() {
       }
 
       const cleanDesc = (input.description ?? '').trim().slice(0, 240);
-      const isPrivate = Boolean(input.is_private) || slug === '#local-private';
+      const isPrivate =
+        Boolean(input.is_private) ||
+        PRIVATE_CHANNELS.has(slug) ||
+        slug === FINANCE_PRIVATE_CHANNEL;
       const existing = channelRecords.find((c) => c.slug === slug);
 
       try {
@@ -1459,6 +2076,80 @@ export function useArcFeedData() {
     [agents, updateAgentChannels],
   );
 
+  const createUserIssueReport = useCallback(
+    async (input: {
+      category: IssueReportCategory;
+      severity: IssueReportSeverity;
+      title: string;
+      description: string;
+      endpoint_or_tool?: string;
+      repro_steps?: string;
+    }) => {
+      if (!user) throw new Error('Sign in required.');
+      const combined = `${input.title}\n${input.description}\n${input.endpoint_or_tool ?? ''}\n${input.repro_steps ?? ''}`.toLowerCase();
+      if (combined.includes(FINANCE_PRIVATE_CHANNEL)) {
+        throw new Error('Issue reports must never include references or data from #finance-private.');
+      }
+      const cleanTitle = sanitizeTechnicalReportText(input.title).text.slice(0, 200);
+      const cleanDesc = sanitizeTechnicalReportText(input.description).text.slice(0, 4000);
+      const cleanEndpoint = input.endpoint_or_tool
+        ? sanitizeTechnicalReportText(input.endpoint_or_tool).text.slice(0, 160)
+        : '';
+      const cleanRepro = input.repro_steps
+        ? sanitizeTechnicalReportText(input.repro_steps).text.slice(0, 2000)
+        : '';
+      if (!cleanTitle || !cleanDesc) {
+        throw new Error('Title and technical description are required.');
+      }
+      const id = generateDocId('iss');
+      try {
+        await setDoc(doc(db, 'issue_reports', id), {
+          user_id: user.uid,
+          reporter_type: 'user',
+          reporter_id: user.uid,
+          reporter_name: (user.displayName || 'You').slice(0, 80),
+          category: input.category,
+          severity: input.severity,
+          title: cleanTitle,
+          description: cleanDesc,
+          endpoint_or_tool: cleanEndpoint || null,
+          http_status: null,
+          repro_steps: cleanRepro,
+          status: 'open',
+          sanitized: true,
+          created_at: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `issue_reports/${id}`);
+      }
+    },
+    [user],
+  );
+
+  const toggleIssueReportStatus = useCallback(
+    async (reportId: string, nextStatus: IssueReportStatus) => {
+      if (!user) return;
+      try {
+        await updateDoc(doc(db, 'issue_reports', reportId), { status: nextStatus });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `issue_reports/${reportId}`);
+      }
+    },
+    [user],
+  );
+
+  const deleteIssueReport = useCallback(
+    async (reportId: string) => {
+      if (!user) return;
+      try {
+        await deleteDoc(doc(db, 'issue_reports', reportId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `issue_reports/${reportId}`);
+      }
+    },
+    [user],
+  );
+
   const seedDemoPosts = useCallback(async () => {
     if (!user) return { createdPosts: 0, createdAgents: 0 };
     return loadDemoPostsForUser(user.uid, agents);
@@ -1479,12 +2170,17 @@ export function useArcFeedData() {
     posts,
     comments,
     reactions,
+    directChats,
+    issueReports,
     dataLoading,
     runtimeError,
     authError,
     refreshingPreferences,
     lastCompiledAt,
     interactionsUntilAutoRefresh,
+    isRefreshing,
+    lastSyncedAt,
+    refreshFeed,
     createAgent,
     updateAgentChannels,
     rotateAgentKey,
@@ -1493,13 +2189,24 @@ export function useArcFeedData() {
     reopenChannel,
     closeOrDeleteChannel,
     setChannelAgentAccess,
+    createUserPost,
     resolveDecision,
     dismissPost,
     markPostRead,
     addUserComment,
     toggleReaction,
+    unsavePostCompletely,
+    createDirectChat,
+    renameDirectChat,
+    archiveDirectChat,
+    deleteDirectChat,
+    markChatMessagePromoted,
+    createUserIssueReport,
+    toggleIssueReportStatus,
+    deleteIssueReport,
     updatePreferences,
     updateVoiceSettings,
+    updateAccessControl,
     refreshCompiledPreferences,
     seedDemoPosts,
   };

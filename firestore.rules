@@ -53,9 +53,10 @@ service cloud.firestore {
         arr.size() == 0 || (
           arr[0] is map &&
           arr[0].keys().hasAll(['title', 'body']) &&
-          arr[0].keys().hasOnly(['title', 'body', 'link_url', 'link_label']) &&
+          arr[0].keys().hasOnly(['title', 'body', 'image_url', 'link_url', 'link_label']) &&
           arr[0].title is string && arr[0].title.size() >= 1 && arr[0].title.size() <= 200 &&
           arr[0].body is string && arr[0].body.size() <= 2000 &&
+          (!('image_url' in arr[0]) || arr[0].image_url == null || (arr[0].image_url is string && arr[0].image_url.size() <= 512)) &&
           (!('link_url' in arr[0]) || arr[0].link_url == null || (arr[0].link_url is string && arr[0].link_url.size() <= 512)) &&
           (!('link_label' in arr[0]) || arr[0].link_label == null || (arr[0].link_label is string && arr[0].link_label.size() <= 120))
         )
@@ -89,18 +90,27 @@ service cloud.firestore {
         isValidChannelList(vs.gemini_live.allowed_channels);
     }
 
+    function isValidAccessControl(ac) {
+      return ac is map &&
+        ac.keys().hasAll(['allowed_emails', 'authorized_domains']) &&
+        ac.keys().hasOnly(['allowed_emails', 'authorized_domains']) &&
+        isValidStringList(ac.allowed_emails, 10) &&
+        isValidStringList(ac.authorized_domains, 20);
+    }
+
     // =========================================================================
     // Entity Validation Blueprints (Anti-Update-Gap)
     // =========================================================================
 
     function isValidUserProfile(data) {
       return data.keys().hasAll(['email', 'global_instructions', 'compiled_preferences', 'quiet_hours']) &&
-        data.keys().hasOnly(['email', 'global_instructions', 'compiled_preferences', 'quiet_hours', 'voice_settings']) &&
+        data.keys().hasOnly(['email', 'global_instructions', 'compiled_preferences', 'quiet_hours', 'voice_settings', 'access_control']) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
         data.global_instructions is string && data.global_instructions.size() <= 4000 &&
         data.compiled_preferences is string && data.compiled_preferences.size() <= 4000 &&
         isValidQuietHours(data.quiet_hours) &&
-        (!('voice_settings' in data) || isValidVoiceSettings(data.voice_settings));
+        (!('voice_settings' in data) || isValidVoiceSettings(data.voice_settings)) &&
+        (!('access_control' in data) || isValidAccessControl(data.access_control));
     }
 
     function isValidAgent(data) {
@@ -115,7 +125,7 @@ service cloud.firestore {
         isValidId(data.user_id) &&
         data.user_id == request.auth.uid &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
-        data.platform in ['claude', 'gemini', 'local_t3', 'muse'] &&
+        data.platform in ['claude', 'gemini', 'local_t3', 'muse', 'chatgpt'] &&
         data.auth_type in ['api_key', 'oauth_mcp'] &&
         data.api_key_hash is string && data.api_key_hash.size() == 64 && data.api_key_hash.matches('^[a-f0-9]{64}$') &&
         isValidChannelList(data.read_channels) &&
@@ -133,14 +143,16 @@ service cloud.firestore {
         data.keys().hasOnly([
           'user_id', 'agent_id', 'agent_name', 'agent_platform', 'channel',
           'post_type', 'priority', 'title', 'body_md', 'image_urls', 'cards',
-          'source_app', 'status', 'decision_outcome', 'read_by_user', 'created_at'
+          'source_app', 'status', 'decision_outcome', 'read_by_user', 'created_at',
+          'link_url', 'link_label', 'decision_actions', 'mentions'
         ]) &&
         isValidId(data.user_id) &&
         data.user_id == request.auth.uid &&
         isValidId(data.agent_id) &&
         data.agent_name is string && data.agent_name.size() >= 1 && data.agent_name.size() <= 80 &&
-        data.agent_platform in ['claude', 'gemini', 'local_t3', 'muse'] &&
+        data.agent_platform in ['claude', 'gemini', 'local_t3', 'muse', 'chatgpt', 'user'] &&
         isValidChannelString(data.channel) &&
+        data.channel != '#saved' &&
         data.post_type in ['brief', 'image', 'carousel', 'decision'] &&
         data.priority in ['urgent', 'normal', 'low'] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
@@ -149,9 +161,13 @@ service cloud.firestore {
         isValidCardsList(data.cards) &&
         data.source_app is string && data.source_app.size() <= 80 &&
         data.status in ['active', 'resolved', 'dismissed'] &&
-        (data.decision_outcome == null || data.decision_outcome in ['approved', 'rejected', 'snoozed']) &&
+        (data.decision_outcome == null || (data.decision_outcome is string && data.decision_outcome.size() >= 1 && data.decision_outcome.size() <= 80)) &&
         data.read_by_user is bool &&
-        data.created_at is timestamp;
+        data.created_at is timestamp &&
+        (!('link_url' in data) || data.link_url == null || (data.link_url is string && data.link_url.size() <= 512)) &&
+        (!('link_label' in data) || data.link_label == null || (data.link_label is string && data.link_label.size() <= 120)) &&
+        (!('decision_actions' in data) || isValidStringList(data.decision_actions, 6)) &&
+        (!('mentions' in data) || isValidStringList(data.mentions, 15));
     }
 
     function isValidComment(data) {
@@ -239,9 +255,85 @@ service cloud.firestore {
         isValidId(data.user_id) &&
         data.user_id == request.auth.uid &&
         isValidChannelString(data.slug) &&
+        data.slug != '#saved' &&
         data.description is string && data.description.size() <= 240 &&
         data.is_private is bool &&
         data.status in ['active', 'closed', 'deleted'] &&
+        data.created_at is timestamp;
+    }
+
+    function isValidDirectChat(data) {
+      return data.keys().hasAll([
+          'user_id', 'agent_id', 'agent_name', 'agent_platform', 'connection_mode',
+          'title', 'archived', 'last_message_preview', 'message_count',
+          'last_message_at', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'user_id', 'agent_id', 'agent_name', 'agent_platform', 'connection_mode',
+          'title', 'archived', 'last_message_preview', 'message_count',
+          'last_message_at', 'created_at'
+        ]) &&
+        isValidId(data.user_id) &&
+        data.user_id == request.auth.uid &&
+        isValidId(data.agent_id) &&
+        data.agent_name is string && data.agent_name.size() >= 1 && data.agent_name.size() <= 80 &&
+        data.agent_platform in ['claude', 'gemini', 'local_t3', 'muse', 'chatgpt'] &&
+        data.connection_mode in ['live_api', 'local', 'mcp_inbox'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.archived is bool &&
+        data.last_message_preview is string && data.last_message_preview.size() <= 240 &&
+        data.message_count is int && data.message_count >= 0 && data.message_count <= 50000 &&
+        data.last_message_at is timestamp &&
+        data.created_at is timestamp;
+    }
+
+    function isValidDirectChatMessage(data) {
+      return data.keys().hasAll([
+          'chat_id', 'user_id', 'role', 'author_name', 'content',
+          'status', 'promoted_post_id', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'chat_id', 'user_id', 'role', 'author_name', 'content',
+          'status', 'promoted_post_id', 'created_at'
+        ]) &&
+        isValidId(data.chat_id) &&
+        isValidId(data.user_id) &&
+        data.user_id == request.auth.uid &&
+        data.role in ['user', 'agent', 'system'] &&
+        data.author_name is string && data.author_name.size() >= 1 && data.author_name.size() <= 80 &&
+        data.content is string && data.content.size() <= 16000 &&
+        data.status in ['sent', 'streaming', 'queued', 'delivered', 'error'] &&
+        (data.promoted_post_id == null || isValidId(data.promoted_post_id)) &&
+        data.created_at is timestamp;
+    }
+
+    function isValidIssueReport(data) {
+      return data.keys().hasAll([
+          'user_id', 'reporter_type', 'reporter_id', 'reporter_name',
+          'category', 'severity', 'title', 'description',
+          'endpoint_or_tool', 'http_status', 'repro_steps',
+          'status', 'sanitized', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'user_id', 'reporter_type', 'reporter_id', 'reporter_name',
+          'category', 'severity', 'title', 'description',
+          'endpoint_or_tool', 'http_status', 'repro_steps',
+          'status', 'sanitized', 'created_at'
+        ]) &&
+        isValidId(data.user_id) &&
+        data.user_id == request.auth.uid &&
+        data.reporter_type in ['agent', 'user'] &&
+        isValidId(data.reporter_id) &&
+        data.reporter_name is string && data.reporter_name.size() >= 1 && data.reporter_name.size() <= 80 &&
+        data.category in ['bug', 'feature', 'api_error'] &&
+        data.severity in ['low', 'medium', 'high'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 4000 &&
+        (data.endpoint_or_tool == null || (data.endpoint_or_tool is string && data.endpoint_or_tool.size() <= 160)) &&
+        (data.http_status == null || (data.http_status is int && data.http_status >= 100 && data.http_status <= 599)) &&
+        data.repro_steps is string && data.repro_steps.size() <= 2000 &&
+        data.status in ['open', 'resolved'] &&
+        data.sanitized is bool &&
         data.created_at is timestamp;
     }
 
@@ -263,7 +355,7 @@ service cloud.firestore {
         isValidUserProfile(incoming()) &&
         incoming().email == existing().email &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'global_instructions', 'compiled_preferences', 'quiet_hours', 'voice_settings'
+          'global_instructions', 'compiled_preferences', 'quiet_hours', 'voice_settings', 'access_control'
         ]);
       allow delete: if false;
     }
@@ -373,6 +465,81 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(reactionId) && existing().user_id == request.auth.uid;
     }
 
+    match /direct_chats/{chatId} {
+      allow get: if isSignedIn() && isValidId(chatId) && existing().user_id == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(chatId) &&
+        isValidDirectChat(incoming()) &&
+        incoming().created_at == request.time &&
+        incoming().last_message_at == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(chatId) &&
+        isValidDirectChat(incoming()) &&
+        existing().user_id == request.auth.uid &&
+        incoming().user_id == existing().user_id &&
+        incoming().agent_id == existing().agent_id &&
+        incoming().agent_platform == existing().agent_platform &&
+        incoming().created_at == existing().created_at &&
+        (
+          // Action 1: Rename thread title
+          incoming().diff(existing()).affectedKeys().hasOnly(['title']) ||
+          // Action 2: Archive / unarchive thread
+          incoming().diff(existing()).affectedKeys().hasOnly(['archived']) ||
+          // Action 3: Append message metadata update
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['last_message_preview', 'message_count', 'last_message_at', 'title', 'connection_mode']) &&
+            incoming().last_message_at == request.time
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(chatId) && existing().user_id == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() &&
+          isValidId(chatId) &&
+          isValidId(messageId) &&
+          exists(/databases/$(database)/documents/direct_chats/$(chatId)) &&
+          get(/databases/$(database)/documents/direct_chats/$(chatId)).data.user_id == request.auth.uid &&
+          existing().user_id == request.auth.uid;
+        allow list: if isSignedIn() &&
+          isValidId(chatId) &&
+          exists(/databases/$(database)/documents/direct_chats/$(chatId)) &&
+          get(/databases/$(database)/documents/direct_chats/$(chatId)).data.user_id == request.auth.uid &&
+          resource.data.user_id == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidId(chatId) &&
+          isValidId(messageId) &&
+          isValidDirectChatMessage(incoming()) &&
+          incoming().chat_id == chatId &&
+          incoming().created_at == request.time &&
+          exists(/databases/$(database)/documents/direct_chats/$(chatId)) &&
+          get(/databases/$(database)/documents/direct_chats/$(chatId)).data.user_id == request.auth.uid;
+        allow update: if isVerifiedUser() &&
+          isValidId(chatId) &&
+          isValidId(messageId) &&
+          isValidDirectChatMessage(incoming()) &&
+          existing().user_id == request.auth.uid &&
+          incoming().user_id == existing().user_id &&
+          incoming().chat_id == existing().chat_id &&
+          incoming().role == existing().role &&
+          incoming().created_at == existing().created_at &&
+          exists(/databases/$(database)/documents/direct_chats/$(chatId)) &&
+          get(/databases/$(database)/documents/direct_chats/$(chatId)).data.user_id == request.auth.uid &&
+          (
+            // Action 1: Finalize streamed content or delivery status
+            incoming().diff(existing()).affectedKeys().hasOnly(['content', 'status']) ||
+            // Action 2: Record promoted feed card ID
+            incoming().diff(existing()).affectedKeys().hasOnly(['promoted_post_id'])
+          );
+        allow delete: if isVerifiedUser() &&
+          isValidId(chatId) &&
+          isValidId(messageId) &&
+          exists(/databases/$(database)/documents/direct_chats/$(chatId)) &&
+          get(/databases/$(database)/documents/direct_chats/$(chatId)).data.user_id == request.auth.uid &&
+          existing().user_id == request.auth.uid;
+      }
+    }
+
     match /oauth_clients/{clientId} {
       allow get: if isSignedIn() && isValidId(clientId) && existing().user_id == request.auth.uid;
       allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
@@ -426,6 +593,24 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerifiedUser() && isValidId(tokenId) && existing().user_id == request.auth.uid;
+    }
+
+    match /issue_reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && existing().user_id == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isValidIssueReport(incoming()) &&
+        incoming().created_at == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isValidIssueReport(incoming()) &&
+        existing().user_id == request.auth.uid &&
+        incoming().user_id == existing().user_id &&
+        incoming().reporter_id == existing().reporter_id &&
+        incoming().created_at == existing().created_at &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isVerifiedUser() && isValidId(reportId) && existing().user_id == request.auth.uid;
     }
   }
 }

@@ -52,8 +52,10 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
+          importScripts: ['/sw-notifications.js'],
+          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+          globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+          globIgnores: ['**/assets/aistudio/**', '**/src/assets/**', '**/favicon.ico'],
           navigateFallbackDenylist: [
             /^\/api\//,
             /^\/mcp/,
@@ -61,6 +63,34 @@ export default defineConfig(() => {
             /^\/oauth\/(register|token)/,
           ],
           runtimeCaching: [
+            {
+              urlPattern: /\/src\/assets\/.*\.(?:png|jpg|jpeg|webp|svg|gif)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'arcfeed-images-cache',
+                expiration: {
+                  maxEntries: 60,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/api\/config$/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'arcfeed-config-cache',
+                expiration: {
+                  maxEntries: 2,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -115,6 +145,25 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      target: 'es2020',
+      minify: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (id.includes('node_modules/firebase') || id.includes('node_modules/@firebase')) {
+              return 'vendor-firebase';
+            }
+            if (id.includes('node_modules/react-dom') || id.includes('node_modules/react/')) {
+              return 'vendor-react';
+            }
+            if (id.includes('node_modules/lucide-react')) {
+              return 'vendor-icons';
+            }
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

@@ -290,10 +290,203 @@ body[data-layout="studio_slate"],
   scrollbar-width: none;
 }
 
+/* ==========================================================================
+   ULTRA-LIGHTWEIGHT MOTION & AMBIENT GRAPHICS (Pure CSS, GPU-Composited)
+   Zero JS timers, transform/opacity only, toggled via html[data-motion="on"]
+   Uses z-index: -1 inside isolation: isolate so fixed/sticky overlays stay intact
+   ========================================================================== */
+@keyframes arc-aurora-drift {
+  0% {
+    transform: translate3d(-8%, -4%, 0) scale(1);
+    opacity: 0.78;
+  }
+  50% {
+    transform: translate3d(8%, 6%, 0) scale(1.1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-8%, -4%, 0) scale(1);
+    opacity: 0.78;
+  }
+}
+
+@keyframes arc-sheen-sweep {
+  0%,
+  70% {
+    transform: translate3d(-125%, 0, 0);
+  }
+  100% {
+    transform: translate3d(135%, 0, 0);
+  }
+}
+
+@keyframes arc-grid-scan {
+  0% {
+    transform: translate3d(0, -100%, 0);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.85;
+  }
+  82% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(0, 100vh, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes arc-card-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* 1. Ambient Aurora: Vivid drifting violet + cyan-blue ambient glow & specular card top edge */
+html[data-motion="on"][data-motion-style="aurora"] .bento-spatial-bg,
+html[data-motion="on"][data-motion-style="aurora"] .slate-workbench-bg {
+  position: relative;
+  isolation: isolate;
+}
+
+html[data-motion="on"][data-motion-style="aurora"] .bento-spatial-bg::before,
+html[data-motion="on"][data-motion-style="aurora"] .slate-workbench-bg::before {
+  content: "";
+  position: fixed;
+  inset: -14% -12% auto -12%;
+  height: 560px;
+  pointer-events: none;
+  z-index: -1;
+  background:
+    radial-gradient(42% 66% at 22% 24%, rgba(139, 92, 246, 0.34), transparent 70%),
+    radial-gradient(40% 62% at 78% 18%, rgba(56, 189, 248, 0.24), transparent 72%),
+    radial-gradient(36% 52% at 50% 42%, rgba(168, 85, 247, 0.16), transparent 74%);
+  will-change: transform, opacity;
+  animation: arc-aurora-drift 10s ease-in-out infinite;
+}
+
+html[data-motion="on"][data-motion-style="aurora"] .arc-card {
+  background-image: linear-gradient(
+    180deg,
+    rgba(139, 92, 246, 0.08) 0%,
+    transparent 34%
+  );
+}
+
+/* 2. Tactile Card Sheen: Periodic diagonal glass sheen sweep (mobile & desktop) + bright hover sweep */
+html[data-motion="on"][data-motion-style="card_sheen"] .arc-card {
+  position: relative;
+}
+
+html[data-motion="on"][data-motion-style="card_sheen"] .arc-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    112deg,
+    transparent 28%,
+    rgba(255, 255, 255, 0.09) 47%,
+    rgba(139, 92, 246, 0.16) 53%,
+    transparent 70%
+  );
+  will-change: transform;
+  animation: arc-sheen-sweep 7s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+html[data-motion="on"][data-motion-style="card_sheen"] .arc-card:hover::after {
+  background: linear-gradient(
+    112deg,
+    transparent 24%,
+    rgba(255, 255, 255, 0.14) 47%,
+    rgba(139, 92, 246, 0.24) 53%,
+    transparent 72%
+  );
+}
+
+/* 3. Pulse Grid: Crisp dot-matrix backdrop + luminous sweeping scanner beam */
+html[data-motion="on"][data-motion-style="mesh_grid"] .bento-spatial-bg,
+html[data-motion="on"][data-motion-style="mesh_grid"] .slate-workbench-bg {
+  position: relative;
+  isolation: isolate;
+}
+
+html[data-motion="on"][data-motion-style="mesh_grid"] .bento-spatial-bg::before,
+html[data-motion="on"][data-motion-style="mesh_grid"] .slate-workbench-bg::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background-image:
+    radial-gradient(rgba(148, 163, 184, 0.32) 1.2px, transparent 1.2px),
+    linear-gradient(to right, rgba(139, 92, 246, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(139, 92, 246, 0.05) 1px, transparent 1px);
+  background-size: 28px 28px, 56px 56px, 56px 56px;
+}
+
+html[data-motion="on"][data-motion-style="mesh_grid"] .bento-spatial-bg::after,
+html[data-motion="on"][data-motion-style="mesh_grid"] .slate-workbench-bg::after {
+  content: "";
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 220px;
+  pointer-events: none;
+  z-index: -1;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(139, 92, 246, 0.18) 50%,
+    rgba(56, 189, 248, 0.12) 64%,
+    transparent 100%
+  );
+  will-change: transform, opacity;
+  animation: arc-grid-scan 7.5s linear infinite;
+}
+
+/* Shared crisp card entrance & hover micro-lift when motion is ON */
+html[data-motion="on"] .arc-card {
+  animation: arc-card-enter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[data-motion="on"] .arc-card-interactive {
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease,
+    box-shadow 220ms ease,
+    background-color 200ms ease;
+}
+
+html[data-motion="on"] .arc-card-interactive:hover {
+  transform: translate3d(0, -3px, 0);
+  border-color: var(--accent-border);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
+    0 20px 42px -18px rgba(0, 0, 0, 0.95),
+    0 0 0 1px var(--accent-soft);
+}
+
+/* Hard off-switch guarantees zero animations or background layers */
+html[data-motion="off"] .arc-card,
+html[data-motion="off"] .arc-card-interactive {
+  animation: none !important;
+  transform: none !important;
+}
+
+/* Respect OS reduced-motion unless user explicitly switched motion ON in Settings */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  html:not([data-motion="on"]) *,
+  html:not([data-motion="on"]) *::before,
+  html:not([data-motion="on"]) *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

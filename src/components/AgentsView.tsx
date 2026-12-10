@@ -51,7 +51,7 @@ interface AgentsViewProps {
   onDeleteAgent: (agentId: string) => Promise<void>;
 }
 
-const PLATFORMS: AgentPlatform[] = ['claude', 'gemini', 'local_t3', 'muse'];
+const PLATFORMS: AgentPlatform[] = ['claude', 'chatgpt', 'gemini', 'local_t3', 'muse'];
 
 export const AgentsView: React.FC<AgentsViewProps> = ({
   agents,

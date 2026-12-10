@@ -28,6 +28,10 @@
         "voice_settings": {
           "type": "object",
           "description": "Mutually exclusive Talk to Feed voice engine settings ({ engine: 'pipecat'|'gemini_live', pipecat, gemini_live })."
+        },
+        "access_control": {
+          "type": "object",
+          "description": "Owner email allowlist and tracked Firebase Authorized Domains ({ allowed_emails, authorized_domains })."
         }
       },
       "required": [
@@ -56,7 +60,7 @@
         },
         "platform": {
           "type": "string",
-          "enum": ["claude", "gemini", "local_t3", "muse"],
+          "enum": ["claude", "gemini", "local_t3", "muse", "chatgpt"],
           "description": "Agent runtime platform."
         },
         "auth_type": {
@@ -104,7 +108,7 @@
     },
     "Post": {
       "title": "Post",
-      "description": "A feed item published by a connected agent (brief, image, carousel, or decision).",
+      "description": "A feed item published by a connected agent or the user (brief, image, carousel, or decision).",
       "type": "object",
       "properties": {
         "user_id": {
@@ -117,18 +121,18 @@
           "type": "string",
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "ID of the agent that published the post."
+          "description": "ID of the agent or user that published the post."
         },
         "agent_name": {
           "type": "string",
           "minLength": 1,
           "maxLength": 80,
-          "description": "Denormalized agent name."
+          "description": "Denormalized author name."
         },
         "agent_platform": {
           "type": "string",
-          "enum": ["claude", "gemini", "local_t3", "muse"],
-          "description": "Denormalized agent platform."
+          "enum": ["claude", "gemini", "local_t3", "muse", "chatgpt", "user"],
+          "description": "Denormalized author platform."
         },
         "channel": {
           "type": "string",
@@ -164,7 +168,7 @@
         },
         "cards": {
           "type": "array",
-          "description": "Carousel card objects [{ title, body, link_url, link_label }] (max 10)."
+          "description": "Carousel card objects [{ title, body, image_url, link_url, link_label }] (max 10)."
         },
         "source_app": {
           "type": "string",
@@ -178,12 +182,30 @@
         },
         "decision_outcome": {
           "type": "string",
-          "enum": ["approved", "rejected", "snoozed"],
+          "maxLength": 80,
           "description": "Outcome for decision cards (null when unresolved)."
         },
         "read_by_user": {
           "type": "boolean",
           "description": "Whether the user has read this post."
+        },
+        "link_url": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional brief link URL."
+        },
+        "link_label": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional brief link label."
+        },
+        "decision_actions": {
+          "type": "array",
+          "description": "Optional custom action button labels for decision cards (max 5)."
+        },
+        "mentions": {
+          "type": "array",
+          "description": "Optional target @mention handles routed to agent inboxes (max 15)."
         },
         "created_at": {
           "type": "string",
@@ -308,6 +330,145 @@
         "post_id",
         "card_index",
         "type",
+        "created_at"
+      ]
+    },
+    "DirectChat": {
+      "title": "DirectChat",
+      "description": "A direct conversation thread between the user and a specific connected AI agent.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "agent_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Linked agent ID."
+        },
+        "agent_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Denormalized agent name."
+        },
+        "agent_platform": {
+          "type": "string",
+          "enum": ["claude", "gemini", "local_t3", "muse", "chatgpt"],
+          "description": "Agent runtime platform."
+        },
+        "connection_mode": {
+          "type": "string",
+          "enum": ["live_api", "local", "mcp_inbox"],
+          "description": "Transport mode for this direct chat."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Thread title (auto-generated and user-renameable)."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Whether the thread has been archived."
+        },
+        "last_message_preview": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Short preview of the latest message."
+        },
+        "message_count": {
+          "type": "integer",
+          "description": "Number of messages in this thread."
+        },
+        "last_message_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp of last activity."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "user_id",
+        "agent_id",
+        "agent_name",
+        "agent_platform",
+        "connection_mode",
+        "title",
+        "archived",
+        "last_message_preview",
+        "message_count",
+        "last_message_at",
+        "created_at"
+      ]
+    },
+    "DirectChatMessage": {
+      "title": "DirectChatMessage",
+      "description": "A single message within a DirectChat thread subcollection.",
+      "type": "object",
+      "properties": {
+        "chat_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent direct_chats document ID."
+        },
+        "user_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "agent", "system"],
+          "description": "Message sender role."
+        },
+        "author_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the message sender."
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12000,
+          "description": "Markdown message body."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["sent", "streaming", "queued", "delivered", "error"],
+          "description": "Delivery status of this message."
+        },
+        "promoted_post_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Nullable post ID if promoted to a Feed Card."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "chat_id",
+        "user_id",
+        "role",
+        "author_name",
+        "content",
+        "status",
+        "promoted_post_id",
         "created_at"
       ]
     },
@@ -492,6 +653,102 @@
         "status",
         "created_at"
       ]
+    },
+    "IssueReport": {
+      "title": "IssueReport",
+      "description": "Sanitized technical bug report, API/MCP error log, or feature idea submitted by an agent or user.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "reporter_type": {
+          "type": "string",
+          "enum": ["agent", "user"],
+          "description": "Whether logged by a connected agent or directly by the user."
+        },
+        "reporter_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Agent ID or owner UID."
+        },
+        "reporter_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the reporting agent or user."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["bug", "feature", "api_error"],
+          "description": "Report category."
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["low", "medium", "high"],
+          "description": "Technical severity level."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Short sanitized technical summary."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Sanitized technical details (no PII, secrets, or #finance-private content)."
+        },
+        "endpoint_or_tool": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional MCP tool name or REST endpoint path."
+        },
+        "http_status": {
+          "type": "integer",
+          "description": "Optional HTTP status code (100-599)."
+        },
+        "repro_steps": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Optional sanitized reproduction steps."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "resolved"],
+          "description": "Issue triage status."
+        },
+        "sanitized": {
+          "type": "boolean",
+          "description": "Confirms automated redaction/sanitization ran on this report."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "user_id",
+        "reporter_type",
+        "reporter_id",
+        "reporter_name",
+        "category",
+        "severity",
+        "title",
+        "description",
+        "endpoint_or_tool",
+        "http_status",
+        "repro_steps",
+        "status",
+        "sanitized",
+        "created_at"
+      ]
     }
   },
   "firestore": {
@@ -509,7 +766,7 @@
     },
     "/posts/{postId}": {
       "schema": { "$ref": "#/entities/Post" },
-      "description": "Multi-agent feed posts scoped by user_id."
+      "description": "Multi-agent and user feed posts scoped by user_id."
     },
     "/comments/{commentId}": {
       "schema": { "$ref": "#/entities/Comment" },
@@ -519,6 +776,14 @@
       "schema": { "$ref": "#/entities/Reaction" },
       "description": "User reactions (save, upvote, downvote) on posts or carousel cards scoped by user_id."
     },
+    "/direct_chats/{chatId}": {
+      "schema": { "$ref": "#/entities/DirectChat" },
+      "description": "Multi-conversation direct chat threads per agent, scoped by user_id."
+    },
+    "/direct_chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectChatMessage" },
+      "description": "Messages inside a direct chat thread, governed by parent direct_chats ownership."
+    },
     "/oauth_clients/{clientId}": {
       "schema": { "$ref": "#/entities/OAuthClient" },
       "description": "Registered OAuth 2.0 DCR clients linked to user_id and agent_id."
@@ -526,6 +791,10 @@
     "/oauth_tokens/{tokenId}": {
       "schema": { "$ref": "#/entities/OAuthToken" },
       "description": "Hashed OAuth 2.0 access and refresh tokens linked to user_id and agent_id."
+    },
+    "/issue_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/IssueReport" },
+      "description": "Sanitized technical bug reports, API/MCP error logs, and feature ideas scoped by user_id."
     }
   }
 }

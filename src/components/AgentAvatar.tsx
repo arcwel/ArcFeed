@@ -1,12 +1,12 @@
 import React from 'react';
 import {
   getAgentLiveStatus,
-  type AgentPlatform,
+  type PostAuthorPlatform,
 } from '../../shared/types';
 import { CameraUploadIcon } from './ArcIcons';
 
 interface BotBrandMarkProps {
-  platform: AgentPlatform;
+  platform: PostAuthorPlatform;
   className?: string;
 }
 
@@ -84,6 +84,39 @@ export const BotBrandMark: React.FC<BotBrandMarkProps> = ({
     );
   }
 
+  if (platform === 'chatgpt') {
+    // ChatGPT / Dots emerald geometric rosette
+    return (
+      <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+        <circle cx="14" cy="14" r="9.2" stroke="#10B981" strokeWidth="1.9" strokeOpacity="0.35" />
+        <path
+          d="M14 6.4L19.8 9.8V16.6L14 20L8.2 16.6V9.8L14 6.4Z"
+          stroke="#34D399"
+          strokeWidth="1.9"
+          strokeLinejoin="round"
+        />
+        <circle cx="14" cy="13.2" r="2.2" fill="#6EE7B7" />
+        <circle cx="9.8" cy="15.8" r="1.35" fill="#10B981" />
+        <circle cx="18.2" cy="15.8" r="1.35" fill="#10B981" />
+      </svg>
+    );
+  }
+
+  if (platform === 'user') {
+    // User-authored card emblem
+    return (
+      <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+        <circle cx="14" cy="10.5" r="3.8" fill="#FDE68A" fillOpacity="0.24" stroke="#FBBF24" strokeWidth="1.9" />
+        <path
+          d="M7.2 21.5C8.2 17.8 10.8 16.2 14 16.2C17.2 16.2 19.8 17.8 20.8 21.5"
+          stroke="#FBBF24"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+
   // Meta Muse cobalt-violet infinity loop
   return (
     <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
@@ -105,7 +138,7 @@ export const BotBrandMark: React.FC<BotBrandMarkProps> = ({
   );
 };
 
-const PLATFORM_SURFACE: Record<AgentPlatform, { bg: string; border: string }> = {
+const PLATFORM_SURFACE: Record<PostAuthorPlatform, { bg: string; border: string }> = {
   claude: {
     bg: 'linear-gradient(145deg, #271913 0%, #19110E 100%)',
     border: 'rgba(227, 130, 98, 0.34)',
@@ -122,11 +155,19 @@ const PLATFORM_SURFACE: Record<AgentPlatform, { bg: string; border: string }> = 
     bg: 'linear-gradient(145deg, #121E36 0%, #151428 100%)',
     border: 'rgba(96, 165, 250, 0.36)',
   },
+  chatgpt: {
+    bg: 'linear-gradient(145deg, #0D2622 0%, #091916 100%)',
+    border: 'rgba(16, 185, 129, 0.38)',
+  },
+  user: {
+    bg: 'linear-gradient(145deg, #2A2112 0%, #1C160C 100%)',
+    border: 'rgba(251, 191, 36, 0.36)',
+  },
 };
 
 interface AgentAvatarProps {
   name: string;
-  platform: AgentPlatform;
+  platform: PostAuthorPlatform;
   lastActiveAt: string | null;
   customAvatarUrl?: string | null;
   size?: 'xs' | 'sm' | 'md' | 'lg';

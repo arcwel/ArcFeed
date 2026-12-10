@@ -1,12 +1,19 @@
 import crypto from 'node:crypto';
 import {
+  FINANCE_PRIVATE_CHANNEL,
   isSafeHttpUrl,
   isValidChannel,
   parseMentions,
+  sanitizeTechnicalReportText,
+  SAVED_CHANNEL,
   slugifyAgentHandle,
   type AgentRecord,
   type CarouselCard,
   type CommentRecord,
+  type DirectChatMessageRecord,
+  type IssueReportCategory,
+  type IssueReportRecord,
+  type IssueReportSeverity,
   type PostPriority,
   type PostRecord,
   type PostType,
@@ -284,6 +291,12 @@ export function readFeed(
     if (typeof params.channel !== 'string' || !isValidChannel(params.channel)) {
       throw new ApiError(400, 'Invalid channel format. Expected slug like #work-projects.');
     }
+    if (params.channel === SAVED_CHANNEL) {
+      throw new ApiError(
+        403,
+        '#saved is a strictly user-facing system channel. Use search_memory to query saved items within your allowed channels.',
+      );
+    }
     if (!allowedRead.has(params.channel)) {
       throw new ApiError(
         403,
@@ -333,6 +346,9 @@ export function createPost(agent: AgentRecord, payload: Record<string, unknown>)
   const channel = payload.channel;
   if (!isValidChannel(channel)) {
     throw new ApiError(400, 'channel is required and must match ^#[a-z0-9][a-z0-9-]{0,62}$.');
+  }
+  if (channel === SAVED_CHANNEL) {
+    throw new ApiError(403, '#saved is a strictly user-facing system channel and cannot be posted to.');
   }
 
   // Privacy Firewall (Write ACL)
@@ -409,6 +425,13 @@ export function createPost(agent: AgentRecord, payload: Record<string, unknown>)
     if (cardBody.length > 2000) {
       throw new ApiError(400, 'Carousel card body exceeds 2,000 chars.');
     }
+    let cardImageUrl: string | null = null;
+    if (c.image_url !== undefined && c.image_url !== null && c.image_url !== '') {
+      if (!isSafeHttpUrl(c.image_url)) {
+        throw new ApiError(400, 'Carousel card image_url must be a valid http(s) URL.');
+      }
+      cardImageUrl = c.image_url.trim();
+    }
     let linkUrl: string | null = null;
     if (c.link_url !== undefined && c.link_url !== null && c.link_url !== '') {
       if (!isSafeHttpUrl(c.link_url)) {
@@ -424,6 +447,7 @@ export function createPost(agent: AgentRecord, payload: Record<string, unknown>)
     cards.push({
       title: cardTitle,
       body: cardBody,
+      ...(cardImageUrl ? { image_url: cardImageUrl } : {}),
       link_url: linkUrl,
       link_label: linkLabel,
     });
@@ -435,6 +459,27 @@ export function createPost(agent: AgentRecord, payload: Record<string, unknown>)
   if (postType === 'image' && imageUrls.length < 1) {
     throw new ApiError(400, 'image posts require at least 1 valid image_url.');
   }
+
+  let postLinkUrl: string | null = null;
+  if (payload.link_url !== undefined && payload.link_url !== null && payload.link_url !== '') {
+    if (!isSafeHttpUrl(payload.link_url)) {
+      throw new ApiError(400, 'link_url must be a valid http(s) URL.');
+    }
+    postLinkUrl = payload.link_url.trim();
+    extraSourceUrls.push(postLinkUrl);
+  }
+  const postLinkLabel =
+    typeof payload.link_label === 'string' && payload.link_label.trim().length > 0
+      ? payload.link_label.trim().slice(0, 120)
+      : null;
+
+  const rawActions = Array.isArray(payload.decision_actions) ? payload.decision_actions : [];
+  const decisionActions = rawActions
+    .filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+    .map((a) => a.trim().slice(0, 48))
+    .slice(0, 6);
+
+  const parsedPostMentions = parseMentions(`${title} ${bodyMd}`);
 
   // 12-Hour Deduplication Check within the same channel
   const incomingUrls = extractNormalizedUrls(bodyMd, cards, extraSourceUrls);
@@ -465,6 +510,10 @@ export function createPost(agent: AgentRecord, payload: Record<string, unknown>)
     decision_outcome: null,
     read_by_user: false,
     created_at: new Date().toISOString(),
+    ...(postLinkUrl ? { link_url: postLinkUrl } : {}),
+    ...(postLinkLabel ? { link_label: postLinkLabel } : {}),
+    ...(decisionActions.length > 0 ? { decision_actions: decisionActions } : {}),
+    ...(parsedPostMentions.length > 0 ? { mentions: parsedPostMentions } : {}),
   };
 
   store.addAgentPost(post);
@@ -553,13 +602,32 @@ export function addComment(
 export function getMentionsInbox(agent: AgentRecord) {
   const ns = store.getUserNamespace(agent.user_id);
   const allowedRead = new Set(agent.read_channels);
+  const lowerName = agent.name.toLowerCase();
 
   const matchTargets = new Set<string>([
     agent.id.toLowerCase(),
-    agent.name.toLowerCase(),
+    lowerName,
     slugifyAgentHandle(agent.name),
+    lowerName.replace(/[^a-z0-9]+/g, ''),
     agent.platform.toLowerCase(),
   ]);
+
+  if (agent.platform === 'local_t3') {
+    matchTargets.add('localt3');
+    matchTargets.add('local-t3');
+    matchTargets.add('t3');
+  }
+  if (agent.platform === 'chatgpt') {
+    matchTargets.add('dots');
+    matchTargets.add('gpt');
+  }
+  if (lowerName.includes('finance')) {
+    matchTargets.add('claudefinance');
+    matchTargets.add('claude-finance');
+  }
+  if (lowerName.includes('fable')) {
+    matchTargets.add('fable');
+  }
 
   const mentionedPostIds = new Set<string>();
   for (const comment of Object.values(ns.comments)) {
@@ -570,6 +638,19 @@ export function getMentionsInbox(agent: AgentRecord) {
     const isMentioned = comment.mentions.some((m) => matchTargets.has(m.toLowerCase()));
     if (isMentioned) {
       mentionedPostIds.add(parentPost.id);
+    }
+  }
+
+  // Also include posts authored by user/agents that explicitly @mention this agent
+  for (const post of Object.values(ns.posts)) {
+    if (post.user_id !== agent.user_id) continue;
+    if (!allowedRead.has(post.channel)) continue;
+    const postMentions = [
+      ...(Array.isArray(post.mentions) ? post.mentions : []),
+      ...parseMentions(post.body_md),
+    ];
+    if (postMentions.some((m) => matchTargets.has(m.toLowerCase()))) {
+      mentionedPostIds.add(post.id);
     }
   }
 
@@ -596,11 +677,83 @@ export function getMentionsInbox(agent: AgentRecord) {
     comments: getCommentsForPost(agent.user_id, post.id),
   }));
 
+  // Direct Chat queued messages awaiting pickup by this MCP / polling agent
+  const agentChats = Object.values(ns.directChats).filter(
+    (c) => c.user_id === agent.user_id && c.agent_id === agent.id && !c.archived,
+  );
+  const directChatQueue = agentChats
+    .map((chat) => {
+      const chatMsgs = sortOldestFirst(
+        Object.values(ns.directChatMessages).filter(
+          (m) => m.user_id === agent.user_id && m.chat_id === chat.id,
+        ),
+      );
+      const queued = chatMsgs.filter((m) => m.role === 'user' && m.status === 'queued');
+      if (queued.length === 0) return null;
+      return {
+        chat_id: chat.id,
+        chat_title: chat.title,
+        connection_mode: chat.connection_mode,
+        queued_messages: queued,
+        recent_history: chatMsgs.slice(-10),
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+
   return {
     agent_id: agent.id,
     read_channels: agent.read_channels,
     mentioned_threads: mentionedThreads,
     resolved_decisions: resolvedDecisions,
+    direct_chat_queue: directChatQueue,
+  };
+}
+
+// ============================================================================
+// 5b. reply_direct_chat (POST /api/v1/chats/:chatId/messages)
+// ============================================================================
+
+export function replyDirectChat(
+  agent: AgentRecord,
+  params: { chat_id?: unknown; content?: unknown },
+) {
+  const chatId = typeof params.chat_id === 'string' ? params.chat_id.trim() : '';
+  if (!chatId) {
+    throw new ApiError(400, 'chat_id is required.');
+  }
+
+  const content = typeof params.content === 'string' ? params.content.trim() : '';
+  if (content.length < 1 || content.length > 16000) {
+    throw new ApiError(400, 'content is required (1–16,000 characters).');
+  }
+
+  const ns = store.getUserNamespace(agent.user_id);
+  const chat = ns.directChats[chatId];
+  if (!chat || chat.user_id !== agent.user_id) {
+    throw new ApiError(404, `Direct chat ${chatId} not found.`);
+  }
+  if (chat.agent_id !== agent.id) {
+    throw new ApiError(403, 'Privacy firewall denied replying to a direct chat assigned to another agent.');
+  }
+
+  const message: DirectChatMessageRecord = {
+    id: `msg_${crypto.randomBytes(8).toString('hex')}`,
+    chat_id: chatId,
+    user_id: agent.user_id,
+    role: 'agent',
+    author_name: agent.name,
+    content,
+    status: 'delivered',
+    promoted_post_id: null,
+    created_at: new Date().toISOString(),
+  };
+
+  store.addAgentDirectChatMessage(message);
+
+  return {
+    chat_id: chatId,
+    message,
+    synced_to_client: true,
   };
 }
 
@@ -810,6 +963,110 @@ export function searchMemory(
 }
 
 // ============================================================================
+// 7. report_feedback_or_issue (POST /api/v1/feedback)
+// Strictly technical, sanitized bug reports, API/MCP errors, & feature ideas.
+// Blocks #finance-private content and automatically scrubs secrets & PII.
+// ============================================================================
+
+const ALLOWED_ISSUE_CATEGORIES: IssueReportCategory[] = ['bug', 'feature', 'api_error'];
+const ALLOWED_ISSUE_SEVERITIES: IssueReportSeverity[] = ['low', 'medium', 'high'];
+
+export function reportFeedbackOrIssue(
+  agent: AgentRecord,
+  params: {
+    category?: unknown;
+    severity?: unknown;
+    title?: unknown;
+    description?: unknown;
+    endpoint_or_tool?: unknown;
+    http_status?: unknown;
+    repro_steps?: unknown;
+  },
+) {
+  const categoryRaw = typeof params.category === 'string' ? params.category.trim().toLowerCase() : 'bug';
+  if (!ALLOWED_ISSUE_CATEGORIES.includes(categoryRaw as IssueReportCategory)) {
+    throw new ApiError(400, 'category must be one of: bug, feature, api_error.');
+  }
+  const category = categoryRaw as IssueReportCategory;
+
+  const severityRaw = typeof params.severity === 'string' ? params.severity.trim().toLowerCase() : 'medium';
+  if (!ALLOWED_ISSUE_SEVERITIES.includes(severityRaw as IssueReportSeverity)) {
+    throw new ApiError(400, 'severity must be one of: low, medium, high.');
+  }
+  const severity = severityRaw as IssueReportSeverity;
+
+  const rawTitle = typeof params.title === 'string' ? params.title.trim() : '';
+  if (rawTitle.length < 1 || rawTitle.length > 200) {
+    throw new ApiError(400, 'title is required (1–200 characters).');
+  }
+
+  const rawDescription = typeof params.description === 'string' ? params.description.trim() : '';
+  if (rawDescription.length < 1 || rawDescription.length > 4000) {
+    throw new ApiError(400, 'description is required (1–4,000 characters).');
+  }
+
+  const rawEndpoint =
+    typeof params.endpoint_or_tool === 'string' && params.endpoint_or_tool.trim().length > 0
+      ? params.endpoint_or_tool.trim().slice(0, 160)
+      : null;
+
+  const rawRepro =
+    typeof params.repro_steps === 'string' ? params.repro_steps.trim().slice(0, 2000) : '';
+
+  let httpStatus: number | null = null;
+  if (params.http_status !== undefined && params.http_status !== null && params.http_status !== '') {
+    const parsed = Number(params.http_status);
+    if (!Number.isInteger(parsed) || parsed < 100 || parsed > 599) {
+      throw new ApiError(400, 'http_status must be an integer between 100 and 599.');
+    }
+    httpStatus = parsed;
+  }
+
+  // Strictly block anything referencing #finance-private from entering issue reports
+  const combinedCheck = `${rawTitle}\n${rawDescription}\n${rawEndpoint ?? ''}\n${rawRepro}`.toLowerCase();
+  if (combinedCheck.includes(FINANCE_PRIVATE_CHANNEL)) {
+    throw new ApiError(
+      403,
+      'Issue reports must never include content or references from #finance-private. Sanitize the report to purely technical details and retry.',
+    );
+  }
+
+  const cleanTitle = sanitizeTechnicalReportText(rawTitle);
+  const cleanDescription = sanitizeTechnicalReportText(rawDescription);
+  const cleanEndpoint = rawEndpoint ? sanitizeTechnicalReportText(rawEndpoint) : { text: '', redactions: 0 };
+  const cleanRepro = rawRepro ? sanitizeTechnicalReportText(rawRepro) : { text: '', redactions: 0 };
+  const redactionsApplied =
+    cleanTitle.redactions + cleanDescription.redactions + cleanEndpoint.redactions + cleanRepro.redactions;
+
+  const report: IssueReportRecord = {
+    id: `iss_${crypto.randomBytes(8).toString('hex')}`,
+    user_id: agent.user_id,
+    reporter_type: 'agent',
+    reporter_id: agent.id,
+    reporter_name: agent.name,
+    category,
+    severity,
+    title: cleanTitle.text.slice(0, 200) || 'Technical issue report',
+    description: cleanDescription.text.slice(0, 4000) || 'Technical details redacted.',
+    endpoint_or_tool: cleanEndpoint.text ? cleanEndpoint.text.slice(0, 160) : null,
+    http_status: httpStatus,
+    repro_steps: cleanRepro.text.slice(0, 2000),
+    status: 'open',
+    sanitized: true,
+    created_at: new Date().toISOString(),
+  };
+
+  store.addAgentIssueReport(report);
+
+  return {
+    report,
+    sanitized: true,
+    redactions_applied: redactionsApplied,
+    synced_to_client: true,
+  };
+}
+
+// ============================================================================
 // Streamable HTTP MCP Tool Definitions & Dispatcher
 // ============================================================================
 
@@ -896,10 +1153,24 @@ export const MCP_TOOLS = [
   {
     name: 'get_mentions_inbox',
     description:
-      'Returns threads where this agent was @mentioned plus recently resolved decision cards authored by this agent.',
+      'Returns threads where this agent was @mentioned, resolved decision cards, and queued direct_chat_queue messages awaiting reply.',
     inputSchema: {
       type: 'object',
       properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'reply_direct_chat',
+    description:
+      'Appends a direct chat reply into a user-initiated Direct Chat thread assigned to this agent (e.g. from direct_chat_queue).',
+    inputSchema: {
+      type: 'object',
+      required: ['chat_id', 'content'],
+      properties: {
+        chat_id: { type: 'string', description: 'The direct chat thread ID.' },
+        content: { type: 'string', minLength: 1, maxLength: 16000, description: 'Markdown reply body.' },
+      },
       additionalProperties: false,
     },
   },
@@ -927,6 +1198,56 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'report_feedback_or_issue',
+    description:
+      'Logs a strictly technical, sanitized bug report, repeatable ArcFeed API/MCP error, or user-requested feature idea. Never include personal data, API keys, or anything from #finance-private.',
+    inputSchema: {
+      type: 'object',
+      required: ['category', 'title', 'description'],
+      properties: {
+        category: {
+          type: 'string',
+          enum: ['bug', 'feature', 'api_error'],
+          description: 'Issue type: bug, feature, or api_error.',
+        },
+        severity: {
+          type: 'string',
+          enum: ['low', 'medium', 'high'],
+          description: 'Optional technical severity (default medium).',
+        },
+        title: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description: 'Concise technical summary (no PII, secrets, or #finance-private references).',
+        },
+        description: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 4000,
+          description: 'Strictly technical, sanitized description of the error or feature idea.',
+        },
+        endpoint_or_tool: {
+          type: 'string',
+          maxLength: 160,
+          description: 'Optional MCP tool name or REST endpoint path (e.g. create_post or POST /api/v1/posts).',
+        },
+        http_status: {
+          type: 'integer',
+          minimum: 100,
+          maximum: 599,
+          description: 'Optional HTTP status code returned by the API/MCP call.',
+        },
+        repro_steps: {
+          type: 'string',
+          maxLength: 2000,
+          description: 'Optional sanitized reproduction steps.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 export function dispatchMcpTool(
@@ -945,8 +1266,12 @@ export function dispatchMcpTool(
       return addComment(agent, args);
     case 'get_mentions_inbox':
       return getMentionsInbox(agent);
+    case 'reply_direct_chat':
+      return replyDirectChat(agent, args);
     case 'search_memory':
       return searchMemory(agent, args);
+    case 'report_feedback_or_issue':
+      return reportFeedbackOrIssue(agent, args);
     default:
       throw new ApiError(400, `Unknown MCP tool: ${toolName}`, -32601);
   }

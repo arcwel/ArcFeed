@@ -545,3 +545,68 @@ export const LayoutIcon: React.FC<IconProps> = ({ className = 'h-4 w-4' }) => (
     <path d="M9 4v16M9 11h12" stroke="currentColor" strokeWidth="1.8" />
   </svg>
 );
+
+export const ChatIcon: React.FC<IconProps> = ({ className = 'h-5 w-5', active = false }) => {
+  const { isBento } = useUiLayout();
+  if (isBento) {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+        <path
+          d="M4 6.5A3.5 3.5 0 0 1 7.5 3h9A3.5 3.5 0 0 1 20 6.5v6A3.5 3.5 0 0 1 16.5 16H11l-4.5 4v-4H7.5A3.5 3.5 0 0 1 4 12.5v-6Z"
+          fill="currentColor"
+          fillOpacity={active ? 0.34 : 0.16}
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M8.5 8.5h7M8.5 11.8h4.5"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M4 5.5C4 4.4 4.9 3.5 6 3.5H18C19.1 3.5 20 4.4 20 5.5V14.5C20 15.6 19.1 16.5 18 16.5H10.5L6 20V16.5H6C4.9 16.5 4 15.6 4 14.5V5.5Z"
+        fill="currentColor"
+        fillOpacity={active ? 0.28 : 0.12}
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M8 8.5H16M8 12H13.5"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+};
+
+export const ComposeCardIcon: React.FC<IconProps> = ({ className = 'h-5 w-5', active = false }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <rect
+      x="3.5"
+      y="3.5"
+      width="17"
+      height="17"
+      rx="4"
+      fill="currentColor"
+      fillOpacity={active ? 0.28 : 0.14}
+      stroke="currentColor"
+      strokeWidth="1.85"
+    />
+    <path
+      d="M12 8v8M8 12h8"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+

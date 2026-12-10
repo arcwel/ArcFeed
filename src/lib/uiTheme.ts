@@ -1,9 +1,34 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 export type UiLayout = 'bento_spatial' | 'studio_slate';
+export type MotionStyle = 'aurora' | 'card_sheen' | 'mesh_grid';
 
 const LAYOUT_STORAGE_KEY = 'arcfeed_ui_layout';
+const MOTION_ENABLED_KEY = 'arcfeed_motion_enabled';
+const MOTION_STYLE_KEY = 'arcfeed_motion_style';
 const BOT_AVATAR_PREFIX = 'arcfeed_bot_avatars_';
+
+export const MOTION_STYLE_OPTIONS: ReadonlyArray<{
+  id: MotionStyle;
+  name: string;
+  tagline: string;
+}> = [
+  {
+    id: 'aurora',
+    name: 'Ambient Aurora',
+    tagline: 'Slow-drifting top glow & gentle card lift (GPU-only)',
+  },
+  {
+    id: 'card_sheen',
+    name: 'Tactile Card Sheen',
+    tagline: 'Diagonal glass sheen on card hover with crisp specular edge',
+  },
+  {
+    id: 'mesh_grid',
+    name: 'Pulse Grid',
+    tagline: 'Subtle dot-matrix backdrop with whisper-quiet ambient pulse',
+  },
+];
 
 export const UI_LAYOUT_OPTIONS: ReadonlyArray<{
   id: UiLayout;
@@ -63,6 +88,34 @@ export function getStoredUiLayout(): UiLayout {
   return 'bento_spatial';
 }
 
+export function getStoredMotionEnabled(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const val = window.localStorage.getItem(MOTION_ENABLED_KEY);
+    if (val === 'false' || val === '0') return false;
+    if (val === 'true' || val === '1') return true;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return false;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return true;
+}
+
+export function getStoredMotionStyle(): MotionStyle {
+  if (typeof window === 'undefined') return 'aurora';
+  try {
+    const val = window.localStorage.getItem(MOTION_STYLE_KEY);
+    if (val === 'aurora' || val === 'card_sheen' || val === 'mesh_grid') {
+      return val;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'aurora';
+}
+
 export function applyUiLayout(layout: UiLayout): void {
   if (typeof document === 'undefined') return;
   document.documentElement.setAttribute('data-layout', layout);
@@ -72,6 +125,17 @@ export function applyUiLayout(layout: UiLayout): void {
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta) {
     themeMeta.setAttribute('content', layout === 'studio_slate' ? '#0D1526' : '#07080A');
+  }
+}
+
+export function applyMotionPreferences(enabled: boolean, style: MotionStyle): void {
+  if (typeof document === 'undefined') return;
+  const motionVal = enabled ? 'on' : 'off';
+  document.documentElement.setAttribute('data-motion', motionVal);
+  document.documentElement.setAttribute('data-motion-style', style);
+  if (document.body) {
+    document.body.setAttribute('data-motion', motionVal);
+    document.body.setAttribute('data-motion-style', style);
   }
 }
 
@@ -90,6 +154,10 @@ interface UiLayoutContextValue {
   isBento: boolean;
   isSlate: boolean;
   setUiLayout: (next: UiLayout) => void;
+  motionEnabled: boolean;
+  motionStyle: MotionStyle;
+  setMotionEnabled: (enabled: boolean) => void;
+  setMotionStyle: (style: MotionStyle) => void;
 }
 
 const UiLayoutContext = createContext<UiLayoutContextValue>({
@@ -97,19 +165,55 @@ const UiLayoutContext = createContext<UiLayoutContextValue>({
   isBento: true,
   isSlate: false,
   setUiLayout: () => {},
+  motionEnabled: true,
+  motionStyle: 'aurora',
+  setMotionEnabled: () => {},
+  setMotionStyle: () => {},
 });
 
 export const UiLayoutProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [uiLayout, setUiLayoutState] = useState<UiLayout>(() => getStoredUiLayout());
+  const [motionEnabled, setMotionEnabledState] = useState<boolean>(() => getStoredMotionEnabled());
+  const [motionStyle, setMotionStyleState] = useState<MotionStyle>(() => getStoredMotionStyle());
 
   useEffect(() => {
     applyUiLayout(uiLayout);
   }, [uiLayout]);
 
+  useEffect(() => {
+    applyMotionPreferences(motionEnabled, motionStyle);
+  }, [motionEnabled, motionStyle]);
+
   const setUiLayout = useCallback((next: UiLayout) => {
     setUiLayoutState(next);
     saveUiLayout(next);
   }, []);
+
+  const setMotionEnabled = useCallback(
+    (enabled: boolean) => {
+      setMotionEnabledState(enabled);
+      applyMotionPreferences(enabled, motionStyle);
+      try {
+        window.localStorage.setItem(MOTION_ENABLED_KEY, enabled ? 'true' : 'false');
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [motionStyle],
+  );
+
+  const setMotionStyle = useCallback(
+    (style: MotionStyle) => {
+      setMotionStyleState(style);
+      applyMotionPreferences(motionEnabled, style);
+      try {
+        window.localStorage.setItem(MOTION_STYLE_KEY, style);
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [motionEnabled],
+  );
 
   const value = useMemo<UiLayoutContextValue>(
     () => ({
@@ -117,8 +221,12 @@ export const UiLayoutProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       isBento: uiLayout === 'bento_spatial',
       isSlate: uiLayout === 'studio_slate',
       setUiLayout,
+      motionEnabled,
+      motionStyle,
+      setMotionEnabled,
+      setMotionStyle,
     }),
-    [uiLayout, setUiLayout],
+    [uiLayout, setUiLayout, motionEnabled, motionStyle, setMotionEnabled, setMotionStyle],
   );
 
   return React.createElement(UiLayoutContext.Provider, { value }, children);
