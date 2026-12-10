@@ -1,19 +1,8 @@
-import React, { useEffect } from 'react';
+import React, { useRef } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  ArrowUp,
-  Bell,
-  BellRing,
-  CheckCheck,
-  MessageSquare,
-  Scale,
-  Settings2,
-  Sparkles,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { ArrowUp, Bell, CheckCheck, Settings2, Trash2, X } from 'lucide-react';
 import type { FeedNotificationItem } from '../lib/notifications';
-import { useUiLayout } from '../lib/uiTheme';
+import { useModalFocus } from '../lib/useModalFocus';
 import { AgentAvatar, formatRelativeTime } from './AgentAvatar';
 
 interface NotificationCenterModalProps {
@@ -26,9 +15,16 @@ interface NotificationCenterModalProps {
   onSelectNotification: (item: FeedNotificationItem) => void;
   onMarkAllRead: () => void;
   onClearAll: () => void;
-  onEnableBrowserNotifications: () => Promise<NotificationPermission | 'unsupported'>;
+  /**
+   * Kept for API compatibility. The panel no longer shows its own "turn on alerts" prompt:
+   * the feed shows that prompt once (App.tsx), and Settings > Alerts owns the toggle.
+   */
+  onEnableBrowserNotifications?: () => Promise<NotificationPermission | 'unsupported'>;
   onOpenSettings: () => void;
 }
+
+const ICON_BUTTON =
+  'flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-[var(--control-radius)] px-2.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]';
 
 export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = ({
   open,
@@ -40,57 +36,41 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onSelectNotification,
   onMarkAllRead,
   onClearAll,
-  onEnableBrowserNotifications,
   onOpenSettings,
 }) => {
-  const { isBento } = useUiLayout();
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  useModalFocus(open, overlayRef, { onClose, initialFocus: headingRef });
 
   if (!open || typeof document === 'undefined') return null;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[90] flex items-start justify-end bg-black/60 backdrop-blur-xs sm:p-4"
+      ref={overlayRef}
+      className="ovl-scrim fixed inset-0 z-[90] flex items-start justify-end sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Notifications"
+      aria-labelledby="notifications-heading"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
-        className={`arc-card flex max-h-[90vh] w-full flex-col overflow-hidden shadow-2xl sm:mt-12 sm:max-w-md ${
-          isBento ? 'rounded-b-3xl sm:rounded-3xl' : 'rounded-b-xl sm:rounded-xl'
-        }`}
-      >
+      <div className="ovl-panel flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-b-[var(--card-radius)] sm:mt-12 sm:max-w-md sm:rounded-[var(--card-radius)]">
         {/* Header */}
-        <div
-          className={`flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3.5 ${
-            !isBento ? 'slate-card-header' : ''
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            <Bell className="h-4 w-4 text-[var(--accent)]" />
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] py-2 pl-4 pr-2">
+          <div className="flex min-w-0 items-baseline gap-2.5">
             <h2
-              className={
-                isBento
-                  ? 'text-sm font-bold text-[var(--text-primary)]'
-                  : 'font-mono text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]'
-              }
+              id="notifications-heading"
+              ref={headingRef}
+              tabIndex={-1}
+              className="text-[17px] font-[850] text-[var(--text-primary)] outline-none"
             >
               Notifications
             </h2>
             {unreadCount > 0 && (
-              <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-white">
-                {unreadCount}
+              <span className="font-mono text-[13px] tabular-nums text-[var(--text-muted)]">
+                {unreadCount} new
               </span>
             )}
           </div>
@@ -100,12 +80,11 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
               <button
                 type="button"
                 onClick={onMarkAllRead}
+                aria-label="Mark all read"
                 title="Mark all read"
-                className={`inline-flex h-8 items-center gap-1 px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] transition-colors ${
-                  isBento ? 'rounded-xl' : 'rounded-md'
-                }`}
+                className={`${ICON_BUTTON} text-[13px] font-medium`}
               >
-                <CheckCheck className="h-3.5 w-3.5" />
+                <CheckCheck className="h-4 w-4" aria-hidden="true" />
                 <span className="hidden sm:inline">Read all</span>
               </button>
             )}
@@ -117,9 +96,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
               }}
               title="Notification settings"
               aria-label="Notification settings"
-              className={`flex h-8 w-8 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] transition-colors ${
-                isBento ? 'rounded-xl' : 'rounded-md'
-              }`}
+              className={ICON_BUTTON}
             >
               <Settings2 className="h-4 w-4" />
             </button>
@@ -127,64 +104,43 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
               type="button"
               onClick={onClose}
               aria-label="Close notifications"
-              className={`flex h-8 w-8 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] transition-colors ${
-                isBento ? 'rounded-xl' : 'rounded-md'
-              }`}
+              className={ICON_BUTTON}
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        {/* One-tap Browser Notification Opt-in Banner */}
-        {browserPermission === 'default' && (
-          <div className="flex items-center justify-between gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] px-4 py-2.5">
-            <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--text-primary)]">
-              <BellRing className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-              <span className="truncate">Get desktop &amp; PWA alerts for new posts</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => void onEnableBrowserNotifications()}
-              className={`arc-btn-primary shrink-0 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap ${
-                isBento ? 'rounded-lg' : 'rounded-md'
-              }`}
-            >
-              Enable
-            </button>
-          </div>
+        {browserPermission === 'denied' && (
+          <p className="border-b border-[var(--border-subtle)] px-4 py-2.5 text-[13px] leading-snug text-[var(--text-muted)]">
+            Browser alerts are blocked for this site. Allow them in your browser&rsquo;s site settings to get alerts outside the app.
+          </p>
         )}
 
-        {/* Notification List */}
-        <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
+        {/* Notification list */}
+        <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto">
           {notifications.length === 0 ? (
-            <div className="px-6 py-12 text-center">
-              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-muted)]">
-                <Bell className="h-5 w-5" />
-              </div>
-              <p className="mt-3 text-sm font-semibold text-[var(--text-primary)]">
-                All caught up
-              </p>
-              <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                New agent briefs, decision requests, and replies will appear here automatically.
+            <div className="px-6 py-10 text-center">
+              <p className="text-[15px] font-semibold text-[var(--text-primary)]">All caught up</p>
+              <p className="mt-1 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                New agent briefs, decision requests and replies show up here.
               </p>
             </div>
           ) : (
             notifications.map((item) => {
-              const KindIcon =
-                item.kind === 'decision'
-                  ? Scale
-                  : item.kind === 'comment'
-                    ? MessageSquare
-                    : Sparkles;
+              const isDecision = item.kind === 'decision';
+              const isUrgent = item.priority === 'urgent';
+              const dot = isUrgent
+                ? 'bg-[var(--danger)]'
+                : isDecision
+                  ? 'bg-[var(--warning)]'
+                  : null;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => onSelectNotification(item)}
-                  className={`flex w-full items-start gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[var(--bg-surface-hover)] ${
-                    !item.read ? 'bg-[var(--accent-soft)]/50' : ''
-                  }`}
+                  className="flex w-full items-start gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[var(--bg-surface-hover)]"
                 >
                   <div className="relative shrink-0 pt-0.5">
                     <AgentAvatar
@@ -195,42 +151,46 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                       size="sm"
                       showStatusDot={false}
                     />
-                    <span
-                      className={`absolute -bottom-1 -right-1 flex h-4.5 w-4.5 items-center justify-center rounded-full border border-[var(--bg-surface)] ${
-                        item.kind === 'decision'
-                          ? 'bg-amber-500 text-black'
-                          : item.priority === 'urgent'
-                            ? 'bg-rose-500 text-white'
-                            : 'bg-[var(--accent)] text-white'
-                      }`}
-                    >
-                      <KindIcon className="h-2.5 w-2.5" />
-                    </span>
+                    {dot && (
+                      <span
+                        className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${dot}`}
+                        aria-hidden="true"
+                      />
+                    )}
                   </div>
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs font-semibold leading-snug text-[var(--text-primary)]">
+                      <span
+                        className={`text-[15px] leading-snug text-[var(--text-primary)] ${
+                          item.read ? 'font-medium' : 'font-semibold'
+                        }`}
+                      >
                         {item.title}
                       </span>
                       {!item.read && (
-                        <span
-                          className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]"
-                          aria-label="Unread"
-                        />
+                        <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]">
+                          <span className="sr-only">Unread</span>
+                        </span>
                       )}
                     </div>
-                    <p className="mt-0.5 line-clamp-2 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                    <p className="mt-0.5 line-clamp-2 text-[13px] leading-relaxed text-[var(--text-secondary)]">
                       {item.body}
                     </p>
-                    <div className="mt-1.5 flex items-center gap-2 font-mono text-[10.5px] text-[var(--text-muted)]">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 font-mono text-[13px] text-[var(--text-muted)]">
                       <span>{item.channel}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{formatRelativeTime(item.createdAt)}</span>
-                      {item.priority === 'urgent' && (
+                      <span className="tabular-nums">{formatRelativeTime(item.createdAt)}</span>
+                      {isDecision && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="font-semibold text-rose-400">Urgent</span>
+                          <span className="text-[var(--warning)]">Decision</span>
+                        </>
+                      )}
+                      {isUrgent && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-[var(--danger)]">Urgent</span>
                         </>
                       )}
                     </div>
@@ -243,20 +203,16 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
 
         {/* Footer */}
         {notifications.length > 0 && (
-          <div
-            className={`flex items-center justify-between border-t border-[var(--border-subtle)] px-4 py-2.5 ${
-              !isBento ? 'slate-card-footer' : ''
-            }`}
-          >
-            <span className="text-[11px] text-[var(--text-muted)]">
-              Showing {notifications.length} recent alert{notifications.length === 1 ? '' : 's'}
+          <div className="flex items-center justify-between border-t border-[var(--border-subtle)] py-1 pl-4 pr-2">
+            <span className="text-[13px] text-[var(--text-muted)]">
+              {notifications.length} recent alert{notifications.length === 1 ? '' : 's'}
             </span>
             <button
               type="button"
               onClick={onClearAll}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[#FCA5A5] transition-colors"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-[var(--control-radius)] px-2.5 text-[13px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--danger)]"
             >
-              <Trash2 className="h-3 w-3" />
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               Clear all
             </button>
           </div>
@@ -280,26 +236,23 @@ export const NotificationToastStack: React.FC<NotificationToastStackProps> = ({
   onSelect,
   onDismiss,
 }) => {
-  const { isBento } = useUiLayout();
-
-  if (toasts.length === 0 || typeof document === 'undefined') return null;
+  if (typeof document === 'undefined') return null;
 
   return createPortal(
     <div
-      className="pointer-events-none fixed left-3 right-3 top-16 z-[80] flex flex-col items-center gap-2 sm:left-auto sm:right-5 sm:top-5 sm:w-88 sm:items-end"
+      className="pointer-events-none fixed bottom-[calc(var(--tabbar)+80px+env(safe-area-inset-bottom))] left-1/2 z-[80] w-max max-w-[calc(100%-32px)] -translate-x-1/2 sm:bottom-[104px] lg:bottom-8 lg:left-[calc(50%+var(--rail)/2)]"
       aria-live="polite"
     >
-      {toasts.map((toast) => (
+      {/* One toast at a time: the newest (the hook prepends). The rest wait in the notification center. */}
+      {toasts.slice(0, 1).map((toast) => (
         <div
           key={toast.id}
-          className={`arc-card pointer-events-auto flex w-full items-start gap-2.5 border-[var(--accent-border)] p-3 shadow-2xl backdrop-blur-xl ${
-            isBento ? 'rounded-2xl' : 'rounded-lg'
-          }`}
+          className="pointer-events-auto flex max-w-[520px] items-center gap-1 ovl-toast rounded-[var(--control-radius)] bg-[var(--text-primary)] py-1 pl-1 pr-1 text-[var(--bg-canvas)]"
         >
           <button
             type="button"
             onClick={() => onSelect(toast)}
-            className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+            className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 rounded-[calc(var(--control-radius)-4px)] pl-2 pr-2 text-left hover:bg-[color-mix(in_oklab,var(--bg-canvas)_8%,transparent)]"
           >
             <AgentAvatar
               name={toast.agentName}
@@ -309,27 +262,16 @@ export const NotificationToastStack: React.FC<NotificationToastStackProps> = ({
               size="xs"
               showStatusDot={false}
             />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                  {toast.title}
-                </span>
-              </div>
-              <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[var(--text-secondary)]">
-                {toast.body}
-              </p>
-              <span className="mt-1 inline-block font-mono text-[10px] text-[var(--accent)]">
-                {toast.channel}
-              </span>
-            </div>
+            <span className="min-w-0 truncate text-sm font-semibold">{toast.title}</span>
+            <span className="shrink-0 text-sm font-semibold underline underline-offset-2">View</span>
           </button>
           <button
             type="button"
             onClick={() => onDismiss(toast.id)}
             aria-label="Dismiss alert"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-white/10 hover:text-[var(--text-primary)]"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[calc(var(--control-radius)-4px)] hover:bg-[color-mix(in_oklab,var(--bg-canvas)_8%,transparent)]"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       ))}
@@ -344,7 +286,6 @@ interface NewPostsBannerProps {
 }
 
 export const NewPostsBanner: React.FC<NewPostsBannerProps> = ({ count, onLoadNewPosts }) => {
-  const { isBento } = useUiLayout();
   if (count <= 0) return null;
 
   return (
@@ -352,9 +293,7 @@ export const NewPostsBanner: React.FC<NewPostsBannerProps> = ({ count, onLoadNew
       <button
         type="button"
         onClick={onLoadNewPosts}
-        className={`arc-btn-primary inline-flex min-h-[36px] items-center gap-2 px-4 py-1.5 text-xs font-semibold shadow-lg transition-transform active:scale-95 ${
-          isBento ? 'rounded-full' : 'rounded-lg'
-        }`}
+        className="arc-btn-primary inline-flex min-h-[44px] items-center gap-2 rounded-[var(--control-radius)] px-4 py-1.5 text-sm font-semibold transition-transform active:scale-95"
       >
         <ArrowUp className="h-3.5 w-3.5" />
         <span>

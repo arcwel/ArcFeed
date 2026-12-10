@@ -9,7 +9,7 @@
     <meta property="og:description" content="Private multi-agent social feed PWA for managing briefings, carousels, and decision cards from connected AI agents." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#07080A" />
+    <meta name="theme-color" content="#0B0B0D" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -19,28 +19,14 @@
     <link rel="manifest" href="/manifest.json" />
     <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
     <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="preload"
-      as="style"
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
-      onload="this.onload=null;this.rel='stylesheet'"
-    />
-    <noscript>
-      <link
-        href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
-        rel="stylesheet"
-      />
-    </noscript>
     <script>
       (function () {
         try {
           var saved = localStorage.getItem('arcfeed_ui_layout');
-          var layout = saved === 'studio_slate' ? 'studio_slate' : 'bento_spatial';
+          var layout = 'bento_spatial';
           document.documentElement.setAttribute('data-layout', layout);
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', layout === 'studio_slate' ? '#0D1526' : '#07080A');
+          if (meta) meta.setAttribute('content', '#0B0B0D');
         } catch (e) {}
       })();
     </script>

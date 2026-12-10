@@ -1,8 +1,16 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bookmark,
+  AudioLines,
   Bell,
   BellRing,
+  ChevronRight,
+  Download,
+  Flag,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sun,
   Database,
   LogOut,
   Plus,
@@ -69,6 +77,24 @@ const AgentsView = lazy(() =>
 const ChannelsView = lazy(() =>
   import('./components/ChannelsView').then((m) => ({ default: m.ChannelsView })),
 );
+import type { SettingsSection } from './components/PreferencesView';
+
+type SettingsHubKey = 'agents' | 'channels' | SettingsSection;
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(query).matches,
+  );
+  useEffect(() => {
+    const mql = window.matchMedia(query);
+    const onChange = () => setMatches(mql.matches);
+    onChange();
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, [query]);
+  return matches;
+}
+
 const PreferencesView = lazy(() =>
   import('./components/PreferencesView').then((m) => ({ default: m.PreferencesView })),
 );
@@ -127,6 +153,7 @@ function ArcFeedShell() {
     createUserIssueReport,
     toggleIssueReportStatus,
     deleteIssueReport,
+    sendIssueReportToGithub,
     updatePreferences,
     updateVoiceSettings,
     updateAccessControl,
@@ -173,6 +200,35 @@ function ArcFeedShell() {
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [selectedChannel, setSelectedChannel] = useState<string>('all');
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsHubKey | null>(null);
+  const [openPostId, setOpenPostId] = useState<string | null>(null);
+  const postDetailHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const isTwoPane = useMediaQuery('(min-width: 680px)');
+  const hasAgentsTab = useMediaQuery('(min-width: 640px)');
+  // Phones have no Agents tab: agents live under Settings there.
+  useEffect(() => {
+    if (!hasAgentsTab && activeTab === 'agents') {
+      setSettingsSection('agents');
+      setActiveTab('preferences');
+    }
+  }, [hasAgentsTab, activeTab]);
+
+  // Phones: move focus to the open post's heading, close it with Escape.
+  useEffect(() => {
+    if (isTwoPane || !openPostId) return;
+    postDetailHeadingRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenPostId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isTwoPane, openPostId]);
+
+  // Leaving the feed closes the open post.
+  useEffect(() => {
+    if (activeTab !== 'feed' && activeTab !== 'decisions') setOpenPostId(null);
+  }, [activeTab]);
   const [searchQuery, setSearchQuery] = useState('');
   const [voiceDisconnectSignal, setVoiceDisconnectSignal] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -273,9 +329,18 @@ function ArcFeedShell() {
   }, [reactions]);
 
   const pendingDecisionsCount = useMemo(
-    () => posts.filter((p) => p.post_type === 'decision' && p.status === 'active').length,
+    () => posts.filter(isPendingDecision).length,
     [posts],
   );
+
+  const unreadByChannel = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of posts) {
+      if (p.status === 'dismissed' || p.read_by_user) continue;
+      counts.set(p.channel, (counts.get(p.channel) ?? 0) + 1);
+    }
+    return counts;
+  }, [posts]);
 
   const unreadPostsCount = useMemo(
     () => posts.filter((p) => p.status !== 'dismissed' && !p.read_by_user).length,
@@ -287,7 +352,7 @@ function ArcFeedShell() {
   const filteredPosts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
-    return visiblePosts.filter((post: PostRecord) => {
+    const filtered = visiblePosts.filter((post: PostRecord) => {
       if (post.status === 'dismissed') return false;
 
       if (activeTab === 'decisions') {
@@ -318,6 +383,11 @@ function ArcFeedShell() {
 
       return true;
     });
+    // Decisions waiting on you come first (urgent before normal); everything else keeps
+    // its newest-first order. Array.prototype.sort is stable, so ties keep feed order.
+    const rank = (post: PostRecord) =>
+      isPendingDecision(post) ? (post.priority === 'urgent' ? 0 : 1) : 2;
+    return filtered.sort((a, b) => rank(a) - rank(b));
   }, [
     visiblePosts,
     activeTab,
@@ -343,6 +413,7 @@ function ArcFeedShell() {
       // Switch to Feed with all channels visible so the target card is guaranteed to mount
       setSelectedChannel('all');
       setActiveTab('feed');
+      setOpenPostId(targetPostId);
       setFocusedPost({
         postId: targetPostId,
         openThread: item.kind === 'comment',
@@ -468,327 +539,296 @@ function ArcFeedShell() {
 
   const selectedAgentObj = selectedAgentId ? agentMap.get(selectedAgentId) : undefined;
 
-  const navItems = [
+  const railItems = [
     { id: 'feed', label: 'Feed', icon: FeedIcon },
     { id: 'chat', label: 'Chat', icon: ChatIcon },
-    {
-      id: 'decisions',
-      label: 'Decisions',
-      icon: DecisionsIcon,
-      count: pendingDecisionsCount,
-    },
-    { id: 'channels', label: 'Channels', icon: ChannelsIcon },
     { id: 'agents', label: 'Agents', icon: AgentsIcon },
+  ] as const;
+
+  // Phone: Feed, Chat, + Card, Settings. Tablet dock adds Agents (hidden below sm).
+  const dockItems = [
+    { id: 'feed', label: 'Feed', icon: FeedIcon },
+    { id: 'chat', label: 'Chat', icon: ChatIcon },
+    { id: 'agents', label: 'Agents', icon: AgentsIcon },
+    { id: 'compose', label: 'Card', icon: ComposeCardIcon },
     { id: 'preferences', label: 'Settings', icon: SettingsIcon },
   ] as const;
 
-  // Connected Agents right-rail panel adapts completely between Bento Spatial and Studio Slate
-  const connectedAgentsCard = isBento ? (
-    <div className="space-y-4">
-      {/* Bento Modular Pulse Tiles */}
-      <div className="grid grid-cols-3 gap-2.5">
-        <button
-          type="button"
-          onClick={() => setActiveTab('decisions')}
-          className="arc-card arc-card-interactive p-3 text-left"
-        >
-          <div className="font-mono text-lg font-bold tabular-nums text-[var(--text-primary)]">
-            {pendingDecisionsCount}
-          </div>
-          <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">Pending</div>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setPriorityFilter('unread');
-            setActiveTab('feed');
-          }}
-          className="arc-card arc-card-interactive p-3 text-left"
-        >
-          <div className="font-mono text-lg font-bold tabular-nums text-[var(--accent)]">
-            {unreadPostsCount}
-          </div>
-          <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">Unread</div>
-        </button>
-        <button
-          type="button"
-          onClick={() => handleChannelJump(SAVED_CHANNEL)}
-          className="arc-card arc-card-interactive p-3 text-left"
-        >
-          <div className="font-mono text-lg font-bold tabular-nums text-amber-300">
-            {savedPostMap.savedPostIds.size}
-          </div>
-          <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">#saved</div>
-        </button>
-      </div>
+  const todayLabel = new Date().toLocaleDateString(undefined, {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+  });
 
-      {/* Bento Floating Connected Agents Tile */}
-      <div className="arc-card p-4">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xs font-semibold text-[var(--text-primary)]">Connected Agents</h2>
-          <span className="font-mono text-[11px] tabular-nums text-emerald-400">
-            {agents.length} active
-          </span>
-        </div>
-        <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-          Tap any bot avatar to upload a custom image.
+  const feedChipClass = (active: boolean) =>
+    `inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-[var(--control-radius)] px-3 text-[14px] font-medium transition-colors ${
+      active
+        ? 'bg-[var(--bg-surface-hover)] text-[var(--text-primary)]'
+        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+    }`;
+  const chipCount = (n: number) => (
+    <span className="font-mono text-[12px] font-medium tabular-nums text-[var(--text-muted)]">{n}</span>
+  );
+
+  const openSettings = (key: SettingsHubKey | null) => {
+    setSettingsSection(key);
+    setActiveTab('preferences');
+  };
+
+  const agentsViewEl = (
+<Suspense fallback={<div className="arc-card h-48 animate-pulse" />}>
+              <AgentsView
+                agents={agents}
+                posts={posts}
+                availableChannels={allChannels}
+                customAvatars={customAvatars}
+                onRequestBotAvatarUpload={handleRequestBotAvatarUpload}
+                onResetBotAvatar={handleResetBotAvatar}
+                onCreateAgent={createAgent}
+                onUpdateAgentChannels={updateAgentChannels}
+                onRotateAgentKey={rotateAgentKey}
+                onDeleteAgent={deleteAgent}
+              />
+            </Suspense>
+  );
+
+  const channelsViewEl = (
+<Suspense fallback={<div className="arc-card h-48 animate-pulse" />}>
+            <ChannelsView
+              activeChannels={activeChannels}
+              closedChannels={closedChannels}
+              channelMeta={channelMeta}
+              agents={agents}
+              posts={posts}
+              savedCount={savedPostMap.savedPostIds.size}
+              customAvatars={customAvatars}
+              onSelectChannel={handleChannelJump}
+              onOpenAgentsTab={() => openSettings('agents')}
+              onCreateChannel={createChannel}
+              onReopenChannel={reopenChannel}
+              onCloseOrDeleteChannel={closeOrDeleteChannel}
+              onSetChannelAgentAccess={setChannelAgentAccess}
+            />
+          </Suspense>
+  );
+
+  const renderPrefs = (section?: SettingsSection) => (
+<Suspense fallback={<div className="arc-card h-48 animate-pulse" />}>
+            <PreferencesView
+              userId={user.uid}
+              profile={profile}
+              agents={agents}
+              customAvatars={customAvatars}
+              voiceSettings={voiceSettings}
+              availableChannels={allChannels}
+              uiLayout={uiLayout}
+              refreshingPreferences={refreshingPreferences}
+              lastCompiledAt={lastCompiledAt}
+              interactionsUntilAutoRefresh={interactionsUntilAutoRefresh}
+              onChangeUiLayout={setUiLayout}
+              onSavePreferences={updatePreferences}
+              onSaveVoiceSettings={updateVoiceSettings}
+              onSaveAccessControl={updateAccessControl}
+              onDisconnectVoice={() => setVoiceDisconnectSignal((n) => n + 1)}
+              onRefreshPreferences={() => refreshCompiledPreferences()}
+              onLoadDemoPosts={seedDemoPosts}
+              onNavigateFeed={() => setActiveTab('feed')}
+              onCreateAgent={createAgent}
+              onOpenAgentsTab={() => openSettings('agents')}
+              feedSyncPrefs={feedSyncPrefs}
+              browserNotificationPermission={browserPermission}
+              onUpdateFeedSyncPrefs={updateFeedSyncPrefs}
+              onEnableBrowserNotifications={enableBrowserNotifications}
+              onSendTestNotification={sendTestNotification}
+              issueReports={issueReports}
+              onCreateIssueReport={createUserIssueReport}
+              onToggleIssueReportStatus={toggleIssueReportStatus}
+              onDeleteIssueReport={deleteIssueReport}
+              onSendIssueToGithub={sendIssueReportToGithub}
+              section={section}
+            />
+          </Suspense>
+  );
+
+  const lockedChannelCount = allChannels.filter((ch) => isChannelPrivate(ch)).length;
+  const openIssueCount = issueReports.filter((r) => r.status === 'open').length;
+  const settingsGroups: {
+    id: SettingsHubKey;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    value?: string;
+  }[] = [
+    { id: 'agents', label: 'Agents', icon: AgentsIcon, value: `${agents.length} connected` },
+    {
+      id: 'channels',
+      label: 'Channels and privacy',
+      icon: ShieldCheck,
+      value: lockedChannelCount ? `${lockedChannelCount} locked` : undefined,
+    },
+    {
+      id: 'notifications',
+      label: 'Notifications',
+      icon: Bell,
+      value:
+        feedSyncPrefs.refreshMode === 'live'
+          ? 'Live'
+          : feedSyncPrefs.refreshMode === 'interval'
+            ? `Every ${feedSyncPrefs.refreshIntervalSec}s`
+            : 'Manual',
+    },
+    {
+      id: 'voice',
+      label: 'Voice',
+      icon: AudioLines,
+      value: voiceSettings.engine === 'pipecat' ? 'Pipecat' : 'Gemini Live',
+    },
+    { id: 'feedprefs', label: 'Feed preferences', icon: SlidersHorizontal },
+    { id: 'access', label: 'Sign-in and access', icon: LockDuotoneIcon },
+    { id: 'appearance', label: 'Appearance and motion', icon: Sun },
+    { id: 'install', label: 'Install the app', icon: Download },
+    { id: 'demo', label: 'Demo data', icon: Database },
+    {
+      id: 'feedback',
+      label: 'Feedback / Report issue',
+      icon: Flag,
+      value: openIssueCount ? `${openIssueCount} open` : undefined,
+    },
+  ];
+  const activeSettingsKey: SettingsHubKey | null = settingsSection ?? (isTwoPane ? 'agents' : null);
+  const activeSettingsGroup = settingsGroups.find((g) => g.id === activeSettingsKey);
+
+  const settingsHub = (
+    <div className="min-[680px]:grid min-[680px]:grid-cols-[minmax(280px,0.8fr)_minmax(0,1.4fr)] min-[680px]:items-start min-[680px]:gap-8">
+      <div className={activeSettingsGroup && !isTwoPane ? 'hidden' : 'min-[680px]:sticky min-[680px]:top-6'}>
+        <h1 className="mb-4 text-[32px] font-[850] leading-[1.05] tracking-[-0.02em] text-[var(--text-primary)]">
+          Settings
+        </h1>
+        <nav
+          aria-label="Settings groups"
+          className="overflow-hidden rounded-[var(--card-radius)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+        >
+          {settingsGroups.map((g) => {
+            const Icon = g.icon;
+            const current = isTwoPane && activeSettingsKey === g.id;
+            return (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => setSettingsSection(g.id)}
+                aria-current={current ? 'true' : undefined}
+                className={`flex min-h-[56px] w-full items-center gap-3 border-b border-[var(--border-subtle)] py-2 pl-4 pr-3 text-left text-[15px] font-medium text-[var(--text-primary)] transition-colors last:border-b-0 ${
+                  current ? 'bg-[var(--bg-surface-hover)]' : 'hover:bg-[var(--bg-surface-elevated)]'
+                }`}
+              >
+                <Icon className="h-5 w-5 shrink-0 text-[var(--text-secondary)]" />
+                <span className="min-w-0 flex-1 truncate">{g.label}</span>
+                {g.value && (
+                  <span className="whitespace-nowrap text-sm text-[var(--text-muted)]">{g.value}</span>
+                )}
+                <ChevronRight className="h-[18px] w-[18px] shrink-0 text-[var(--text-muted)]" />
+              </button>
+            );
+          })}
+        </nav>
+        <p className="mt-3 px-1 text-[13px] leading-relaxed text-[var(--text-muted)]">
+          Signed in with Google as {user.email}. Channel privacy is enforced on the server.
         </p>
+      </div>
 
-        <div className="mt-3 space-y-1.5">
-          {agents.length === 0 ? (
-            <p className="py-3 text-xs leading-relaxed text-[var(--text-secondary)]">
-              No agents registered yet. Connect Claude, Gemini, Local T3, or Meta Muse.
-            </p>
+      {activeSettingsGroup && (
+        <section aria-labelledby="settings-detail-h" className="min-w-0">
+          <div className="mb-4 flex min-h-[44px] items-center gap-1">
+            {!isTwoPane && (
+              <button
+                type="button"
+                onClick={() => setSettingsSection(null)}
+                aria-label="Back to settings"
+                className="-ml-2 flex h-11 w-11 items-center justify-center rounded-[var(--control-radius)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+            )}
+            <h2
+              id="settings-detail-h"
+              className="text-[22px] font-[850] leading-tight tracking-[-0.01em] text-[var(--text-primary)]"
+            >
+              {activeSettingsGroup.label}
+            </h2>
+          </div>
+          {activeSettingsGroup.id === 'agents' ? (
+            <div className="space-y-5">
+              {agentsViewEl}
+              {renderPrefs('connect')}
+            </div>
+          ) : activeSettingsGroup.id === 'channels' ? (
+            channelsViewEl
           ) : (
-            agents.map((agent) => {
-              const status = getAgentLiveStatus(agent.last_active_at);
-              const count = posts.filter((p) => p.agent_id === agent.id).length;
-              const isSelected = selectedAgentId === agent.id;
-              const hasCustomPhoto = Boolean(customAvatars[agent.id]);
-
-              return (
-                <div
-                  key={agent.id}
-                  className={`group flex items-center gap-2.5 rounded-xl border p-2 transition-colors ${
-                    isSelected
-                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
-                      : 'border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)]'
-                  }`}
-                >
-                  <AgentAvatar
-                    name={agent.name}
-                    platform={agent.platform}
-                    lastActiveAt={agent.last_active_at}
-                    customAvatarUrl={customAvatars[agent.id]}
-                    size="sm"
-                    selected={isSelected}
-                    onUploadClick={() => handleRequestBotAvatarUpload(agent.id)}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleAgentToggle(agent.id)}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                        {agent.name}
-                      </span>
-                      <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
-                        {count}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
-                      <span>{PLATFORM_META[agent.platform]?.shortLabel}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className={status === 'active' ? 'text-emerald-400' : ''}>
-                        {formatRelativeTime(agent.last_active_at)}
-                      </span>
-                    </div>
-                  </button>
-
-                  <div className="flex shrink-0 items-center gap-1">
-                    {hasCustomPhoto && (
-                      <button
-                        type="button"
-                        onClick={() => handleResetBotAvatar(agent.id)}
-                        title="Restore default logo"
-                        aria-label={`Restore default logo for ${agent.name}`}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-white/10 hover:text-[var(--text-primary)] transition-colors"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleRequestBotAvatarUpload(agent.id)}
-                      title={`Upload custom photo for ${agent.name}`}
-                      aria-label={`Upload custom photo for ${agent.name}`}
-                      className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-white/10 hover:text-[var(--text-primary)] transition-colors"
-                    >
-                      <CameraUploadIcon className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })
+            renderPrefs(activeSettingsGroup.id)
           )}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('agents')}
-          className="arc-btn-primary mt-3.5 flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap"
-        >
-          <Plus className="h-4 w-4" />
-          Connect Agent
-        </button>
-      </div>
+        </section>
+      )}
     </div>
-  ) : (
-    /* STUDIO SLATE INSPECTOR PANEL: Structured banded slate surface */
-    <div className="space-y-4">
-      <div className="arc-card overflow-hidden">
-        <div className="slate-card-header flex items-center justify-between px-3.5 py-2.5">
-          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-            Workspace Telemetry
-          </span>
-          <span className="font-mono text-[10.5px] text-[var(--accent)]">Live</span>
-        </div>
-        <div className="grid grid-cols-3 divide-x divide-[var(--border-subtle)] text-center">
-          <button
-            type="button"
-            onClick={() => setActiveTab('decisions')}
-            className="px-2 py-3 hover:bg-[var(--bg-surface-hover)] transition-colors"
-          >
-            <div className="font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
-              {pendingDecisionsCount}
-            </div>
-            <div className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">Decisions</div>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPriorityFilter('unread');
-              setActiveTab('feed');
-            }}
-            className="px-2 py-3 hover:bg-[var(--bg-surface-hover)] transition-colors"
-          >
-            <div className="font-mono text-base font-bold tabular-nums text-[var(--accent)]">
-              {unreadPostsCount}
-            </div>
-            <div className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">Unread</div>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleChannelJump(SAVED_CHANNEL)}
-            className="px-2 py-3 hover:bg-[var(--bg-surface-hover)] transition-colors"
-          >
-            <div className="font-mono text-base font-bold tabular-nums text-[var(--text-primary)]">
-              {savedPostMap.savedPostIds.size}
-            </div>
-            <div className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">#saved</div>
-          </button>
-        </div>
-      </div>
+  );
 
-      <div className="arc-card overflow-hidden">
-        <div className="slate-card-header flex items-center justify-between px-3.5 py-2.5">
-          <h2 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-            Agent Inspector
-          </h2>
-          <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-            {agents.length} total
-          </span>
-        </div>
+  const openPostDetail = (postId: string) => {
+    setOpenPostId(postId);
+  };
+  const closePostDetail = () => {
+    const id = openPostId;
+    setOpenPostId(null);
+    // Return focus to the post's title in the list (the list kept its scroll position).
+    if (id) {
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLElement>(`[data-post-id="${id.replace(/"/g, '\\"')}"] .pc-open`)
+          ?.focus({ preventScroll: true }),
+      );
+    }
+  };
+  // Wide screens always show a post beside the list; phones open one full screen.
+  const activeOpenPost = isTimelineView
+    ? (filteredPosts.find((p) => p.id === openPostId) ?? (isTwoPane ? filteredPosts[0] : undefined))
+    : undefined;
+  const showPostPane = isTwoPane && isTimelineView && filteredPosts.length > 0;
+  const showPhoneDetail = !isTwoPane && isTimelineView && Boolean(activeOpenPost);
 
-        <div className="divide-y divide-[var(--border-subtle)]">
-          {agents.length === 0 ? (
-            <p className="p-4 text-xs leading-relaxed text-[var(--text-secondary)]">
-              No agents registered. Create a scoped key in Agents to begin streaming.
-            </p>
-          ) : (
-            agents.map((agent) => {
-              const status = getAgentLiveStatus(agent.last_active_at);
-              const count = posts.filter((p) => p.agent_id === agent.id).length;
-              const isSelected = selectedAgentId === agent.id;
-              const hasCustomPhoto = Boolean(customAvatars[agent.id]);
-
-              return (
-                <div
-                  key={agent.id}
-                  className={`flex items-start gap-2.5 px-3.5 py-3 transition-colors ${
-                    isSelected ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-surface-hover)]'
-                  }`}
-                >
-                  <AgentAvatar
-                    name={agent.name}
-                    platform={agent.platform}
-                    lastActiveAt={agent.last_active_at}
-                    customAvatarUrl={customAvatars[agent.id]}
-                    size="sm"
-                    selected={isSelected}
-                    onUploadClick={() => handleRequestBotAvatarUpload(agent.id)}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleAgentToggle(agent.id)}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                        {agent.name}
-                      </span>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                        {count}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-                      <span>{PLATFORM_META[agent.platform]?.shortLabel}</span>
-                      <span className="text-[var(--text-muted)]" aria-hidden="true">
-                        /
-                      </span>
-                      <span className={status === 'active' ? 'text-[#22C55E]' : ''}>
-                        {status === 'active' ? 'Active' : 'Idle'}
-                      </span>
-                      <span className="text-[var(--text-muted)]" aria-hidden="true">
-                        /
-                      </span>
-                      <span className="truncate font-mono tabular-nums">
-                        {formatRelativeTime(agent.last_active_at)}
-                      </span>
-                    </div>
-                    <div className="mt-1 truncate font-mono text-[10px] text-[var(--text-muted)]">
-                      R:{agent.read_channels.length} · W:{agent.write_channels.length}{' '}
-                      {agent.write_channels[0] ? `(${agent.write_channels[0]})` : ''}
-                    </div>
-                  </button>
-
-                  <div className="flex shrink-0 flex-col items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => handleRequestBotAvatarUpload(agent.id)}
-                      title={`Upload custom photo for ${agent.name}`}
-                      aria-label={`Upload custom photo for ${agent.name}`}
-                      className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors"
-                    >
-                      <CameraUploadIcon className="h-3.5 w-3.5" />
-                    </button>
-                    {hasCustomPhoto && (
-                      <button
-                        type="button"
-                        onClick={() => handleResetBotAvatar(agent.id)}
-                        title="Restore default logo"
-                        aria-label={`Restore default logo for ${agent.name}`}
-                        className="flex h-6 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        <div className="slate-card-footer p-3">
-          <button
-            type="button"
-            onClick={() => setActiveTab('agents')}
-            className="arc-btn-primary flex min-h-[38px] w-full items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Register Agent
-          </button>
-        </div>
-      </div>
-    </div>
+  const renderPostCard = (post: PostRecord, mode: 'list' | 'detail') => (
+  <PostCard
+                  key={`${mode}-${post.id}`}
+                  post={post}
+                  agent={agentMap.get(post.agent_id)}
+                  comments={commentsByPost.get(post.id) ?? []}
+                  reactions={reactions}
+                  allAgents={agents}
+                  customAvatars={customAvatars}
+                  uiLayout={uiLayout}
+                  inSavedChannel={isSavedChannel}
+                  onUnsaveAll={unsavePostCompletely}
+                  onResolveDecision={resolveDecision}
+                  onDismissPost={dismissPost}
+                  onMarkRead={markPostRead}
+                  onAddComment={addUserComment}
+                  onToggleReaction={toggleReaction}
+                  onFilterChannel={(ch) => setSelectedChannel(ch)}
+                  onFilterAgent={(id) => handleAgentToggle(id)}
+                  highlightSavedCardIndices={
+                    isSavedChannel ? savedPostMap.savedCardIndices.get(post.id) : undefined
+                  }
+                  highlighted={mode === 'list' && focusedPost?.postId === post.id}
+                  autoOpenThread={
+                    mode === 'detail' ||
+                    (focusedPost?.postId === post.id && focusedPost.openThread)
+                  }
+                  onOpen={mode === 'list' ? () => openPostDetail(post.id) : undefined}
+                  selected={mode === 'list' && showPostPane && activeOpenPost?.id === post.id}
+                variant={mode}
+                />
   );
 
   const centerBodyContent = (
     <>
       {avatarUploadError && (
-        <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-[#EF4444]/50 bg-[#EF4444]/10 px-3.5 py-2 text-xs text-[#FCA5A5]">
+        <div className="mb-3 flex items-center justify-between gap-2 rounded-[var(--control-radius)] border border-[var(--danger)]/50 bg-[var(--danger)]/10 px-3.5 py-2 text-[13px] text-[var(--text-primary)]">
           <span>{avatarUploadError}</span>
           <button
             type="button"
@@ -803,33 +843,25 @@ function ArcFeedShell() {
       {isTimelineView && (
         <div className={isBento ? 'space-y-4.5' : 'space-y-3.5'}>
           {browserPermission === 'default' && !notifyBannerDismissed && activeTab === 'feed' && (
-            <div
-              className={`arc-card flex flex-wrap items-center justify-between gap-3 px-4 py-3 ${
-                isBento ? 'rounded-2xl' : 'rounded-lg'
-              }`}
-            >
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                  <BellRing className="h-4 w-4" />
-                </span>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--card-radius)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-3 pl-4 pr-2">
+              <div className="flex min-w-0 flex-[1_1_240px] items-start gap-3">
+                <BellRing className="mt-0.5 h-5 w-5 shrink-0 text-[var(--text-secondary)]" />
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[var(--text-primary)]">
-                    Turn on browser notifications
+                  <div className="text-[15px] font-semibold text-[var(--text-primary)]">
+                    Get alerts outside the app
                   </div>
-                  <div className="text-[11px] text-[var(--text-secondary)]">
-                    Get instant OS alerts when agents post briefs, decisions, or replies.
+                  <div className="mt-0.5 text-[13px] leading-snug text-[var(--text-secondary)]">
+                    Your device will tell you when an agent posts or needs a decision.
                   </div>
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
                   onClick={() => void enableBrowserNotifications()}
-                  className={`arc-btn-primary min-h-[32px] px-3 text-xs font-semibold whitespace-nowrap ${
-                    isBento ? 'rounded-xl' : 'rounded-md'
-                  }`}
+                  className="arc-btn-primary min-h-[44px] rounded-[var(--control-radius)] px-4 text-sm font-semibold whitespace-nowrap"
                 >
-                  Enable
+                  Turn on
                 </button>
                 <button
                   type="button"
@@ -838,9 +870,9 @@ function ArcFeedShell() {
                     if (user) dismissNotificationBanner(user.uid);
                   }}
                   aria-label="Dismiss browser notifications prompt"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-white/5 hover:text-[var(--text-primary)] transition-colors"
+                  className="flex h-11 w-11 items-center justify-center rounded-[var(--control-radius)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
@@ -858,13 +890,8 @@ function ArcFeedShell() {
             </div>
           ) : filteredPosts.length === 0 ? (
             <div className="arc-card overflow-hidden text-center">
-              {!isBento && (
-                <div className="slate-card-header px-4 py-2.5 text-left font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                  Stream Empty
-                </div>
-              )}
               <div className="p-8">
-                <h2 className="text-base font-bold text-[var(--text-primary)]">
+                <h2 className="text-[20px] font-[850] tracking-[-0.01em] text-[var(--text-primary)]">
                   {isSavedChannel
                     ? 'No saved posts or slides yet'
                     : activeTab === 'decisions'
@@ -873,12 +900,12 @@ function ArcFeedShell() {
                         ? 'Your ArcFeed is ready'
                         : 'No matching posts'}
                 </h2>
-                <p className="mx-auto mt-2 max-w-sm text-xs leading-relaxed text-[var(--text-secondary)]">
+                <p className="mx-auto mt-2 max-w-sm text-[15px] leading-relaxed text-[var(--text-secondary)]">
                   {isSavedChannel
-                    ? 'Tap Save on any post or individual carousel slide to collect it in #saved. Saved items stay strictly user-facing while preserving agent channel ACLs.'
+                    ? 'Tap Save on a post or a single slide to keep it here. Only you can see #saved.'
                     : posts.length === 0
-                      ? 'Connect an agent, create your first card with + Card, or load sample posts to explore briefings, carousels, and decision cards.'
-                      : 'Adjust your agent, channel, or search filter to view other items.'}
+                      ? 'Connect an agent, make a card yourself, or load sample posts to see briefs, carousels and decisions.'
+                      : 'Try another channel or filter, or clear the search.'}
                 </p>
 
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
@@ -890,7 +917,7 @@ function ArcFeedShell() {
                         isBento ? 'rounded-xl' : 'rounded-lg'
                       }`}
                     >
-                      Browse All Channels
+                      Show all channels
                     </button>
                   ) : posts.length === 0 ? (
                     <>
@@ -902,7 +929,7 @@ function ArcFeedShell() {
                         }`}
                       >
                         <ComposeCardIcon className="h-4 w-4" active />
-                        Create First Card
+                        Make a card
                       </button>
                       <button
                         type="button"
@@ -911,8 +938,8 @@ function ArcFeedShell() {
                           isBento ? 'rounded-xl' : 'rounded-lg'
                         }`}
                       >
-                        <Database className="h-4 w-4 text-[var(--accent)]" />
-                        Load Demo Posts
+                        <Database className="h-4 w-4 text-[var(--accent-text)]" />
+                        Load sample posts
                       </button>
                     </>
                   ) : (
@@ -928,41 +955,14 @@ function ArcFeedShell() {
                         isBento ? 'rounded-xl' : 'rounded-lg'
                       }`}
                     >
-                      Clear Filters
+                      Clear filters
                     </button>
                   )}
                 </div>
               </div>
             </div>
           ) : (
-            filteredPosts.map((post) => (
-              <PostCard
-                key={post.id}
-                post={post}
-                agent={agentMap.get(post.agent_id)}
-                comments={commentsByPost.get(post.id) ?? []}
-                reactions={reactions}
-                allAgents={agents}
-                customAvatars={customAvatars}
-                uiLayout={uiLayout}
-                inSavedChannel={isSavedChannel}
-                onUnsaveAll={unsavePostCompletely}
-                onResolveDecision={resolveDecision}
-                onDismissPost={dismissPost}
-                onMarkRead={markPostRead}
-                onAddComment={addUserComment}
-                onToggleReaction={toggleReaction}
-                onFilterChannel={(ch) => setSelectedChannel(ch)}
-                onFilterAgent={(id) => handleAgentToggle(id)}
-                highlightSavedCardIndices={
-                  isSavedChannel ? savedPostMap.savedCardIndices.get(post.id) : undefined
-                }
-                highlighted={focusedPost?.postId === post.id}
-                autoOpenThread={
-                  focusedPost?.postId === post.id && focusedPost.openThread
-                }
-              />
-            ))
+            filteredPosts.map((post) => renderPostCard(post, 'list'))
           )}
         </div>
       )}
@@ -979,106 +979,219 @@ function ArcFeedShell() {
             onArchiveChat={archiveDirectChat}
             onDeleteChat={deleteDirectChat}
             onPromoteToCard={(draft) => openComposer(draft)}
-            onOpenAgentSetup={() => setActiveTab('agents')}
+            onOpenAgentSetup={() => openSettings('agents')}
           />
         </Suspense>
       )}
 
-      {activeTab === 'agents' && (
-        <>
-          <div className="mb-3 md:hidden">
-            <button
-              type="button"
-              onClick={() => setActiveTab('preferences')}
-              className={`arc-btn-secondary inline-flex min-h-[38px] items-center gap-1.5 px-3 text-xs font-semibold ${
-                isBento ? 'rounded-xl' : 'rounded-lg'
-              }`}
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back to Settings
-            </button>
-          </div>
-          <Suspense fallback={<div className="arc-card h-48 animate-pulse" />}>
-            <AgentsView
-              agents={agents}
-              posts={posts}
-              availableChannels={allChannels}
-              customAvatars={customAvatars}
-              onRequestBotAvatarUpload={handleRequestBotAvatarUpload}
-              onResetBotAvatar={handleResetBotAvatar}
-              onCreateAgent={createAgent}
-              onUpdateAgentChannels={updateAgentChannels}
-              onRotateAgentKey={rotateAgentKey}
-              onDeleteAgent={deleteAgent}
-            />
-          </Suspense>
-        </>
-      )}
+      {activeTab === 'agents' && agentsViewEl}
 
-      {activeTab === 'channels' && (
-        <Suspense fallback={<div className="arc-card h-48 animate-pulse" />}>
-          <ChannelsView
-            activeChannels={activeChannels}
-            closedChannels={closedChannels}
-            channelMeta={channelMeta}
-            agents={agents}
-            posts={posts}
-            savedCount={savedPostMap.savedPostIds.size}
-            customAvatars={customAvatars}
-            onSelectChannel={handleChannelJump}
-            onOpenAgentsTab={() => setActiveTab('agents')}
-            onCreateChannel={createChannel}
-            onReopenChannel={reopenChannel}
-            onCloseOrDeleteChannel={closeOrDeleteChannel}
-            onSetChannelAgentAccess={setChannelAgentAccess}
-          />
-        </Suspense>
-      )}
+      {activeTab === 'channels' && channelsViewEl}
 
-      {activeTab === 'preferences' && (
-        <Suspense fallback={<div className="arc-card h-48 animate-pulse" />}>
-          <PreferencesView
-            userId={user.uid}
-            profile={profile}
-            agents={agents}
-            customAvatars={customAvatars}
-            voiceSettings={voiceSettings}
-            availableChannels={allChannels}
-            uiLayout={uiLayout}
-            refreshingPreferences={refreshingPreferences}
-            lastCompiledAt={lastCompiledAt}
-            interactionsUntilAutoRefresh={interactionsUntilAutoRefresh}
-            onChangeUiLayout={setUiLayout}
-            onSavePreferences={updatePreferences}
-            onSaveVoiceSettings={updateVoiceSettings}
-            onSaveAccessControl={updateAccessControl}
-            onDisconnectVoice={() => setVoiceDisconnectSignal((n) => n + 1)}
-            onRefreshPreferences={() => refreshCompiledPreferences()}
-            onLoadDemoPosts={seedDemoPosts}
-            onNavigateFeed={() => setActiveTab('feed')}
-            onCreateAgent={createAgent}
-            onOpenAgentsTab={() => setActiveTab('agents')}
-            feedSyncPrefs={feedSyncPrefs}
-            browserNotificationPermission={browserPermission}
-            onUpdateFeedSyncPrefs={updateFeedSyncPrefs}
-            onEnableBrowserNotifications={enableBrowserNotifications}
-            onSendTestNotification={sendTestNotification}
-            issueReports={issueReports}
-            onCreateIssueReport={createUserIssueReport}
-            onToggleIssueReportStatus={toggleIssueReportStatus}
-            onDeleteIssueReport={deleteIssueReport}
-          />
-        </Suspense>
-      )}
+      {activeTab === 'preferences' && settingsHub}
     </>
+  );
+
+  // The open post. Phones: a full-screen layer over the feed (the feed keeps its scroll).
+  // From 680px: a full-height pane beside the list, under the tablet header.
+  const postDetailPane = activeOpenPost ? (
+    <section
+      aria-labelledby="post-detail-title"
+      className={
+        isTwoPane
+          ? 'post-pane sticky top-[var(--mobile-header)] -mr-6 -mt-4 flex h-[calc(100dvh-var(--mobile-header)-96px)] min-w-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:top-0 lg:-mr-8 lg:-mt-6 lg:h-[100dvh]'
+          : 'post-pane fixed inset-0 z-50 flex flex-col bg-[var(--bg-canvas)]'
+      }
+    >
+      <div className="flex min-h-[56px] flex-none items-center gap-1 border-b border-[var(--border-subtle)] px-2 pt-safe min-[680px]:px-4">
+        {!isTwoPane && (
+          <button
+            type="button"
+            onClick={closePostDetail}
+            aria-label="Back to feed"
+            className="flex h-11 w-11 items-center justify-center rounded-[var(--control-radius)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+        )}
+        <h2
+          id="post-detail-title"
+          ref={postDetailHeadingRef}
+          tabIndex={-1}
+          className="mr-auto pl-2 text-[16px] font-bold text-[var(--text-primary)] outline-none min-[680px]:pl-0"
+        >
+          Post
+        </h2>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {renderPostCard(activeOpenPost, 'detail')}
+      </div>
+    </section>
+  ) : null;
+
+  const mainColumn = (
+    <>
+          {isTimelineView ? (
+              <div className="mb-4 space-y-3">
+                <div className="flex items-end justify-between gap-3">
+                  <div className="min-w-0">
+                    <h1 className="text-[32px] font-[850] leading-[1.05] tracking-[-0.02em] text-[var(--text-primary)]">
+                      {activeTab === 'decisions'
+                        ? 'Decisions'
+                        : selectedChannel !== 'all'
+                          ? selectedChannel
+                          : todayLabel}
+                    </h1>
+                    <p className="mt-1 text-[15px] text-[var(--text-secondary)]">
+                      <b className="font-semibold text-[var(--text-primary)]">
+                        {pendingDecisionsCount} {pendingDecisionsCount === 1 ? 'decision' : 'decisions'}
+                      </b>{' '}
+                      waiting on you, {unreadPostsCount} unread
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center">
+                  <button
+                    type="button"
+                    onClick={() => setSearchOpen((v) => !v)}
+                    aria-expanded={searchOpen}
+                    aria-label="Search"
+                    className="hidden h-11 w-11 items-center justify-center rounded-[var(--control-radius)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] lg:flex"
+                  >
+                    <Search className="h-[18px] w-[18px]" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void flushAndRefresh()}
+                    disabled={isRefreshing}
+                    aria-label="Refresh feed"
+                    className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-[var(--control-radius)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-60"
+                  >
+                    <RefreshCw className={`h-[18px] w-[18px] ${isRefreshing ? 'animate-spin' : ''}`} />
+                    {queuedNewCount > 0 && (
+                      <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[var(--accent)]" />
+                    )}
+                  </button>
+                  </div>
+                </div>
+  
+                {(searchOpen || searchQuery) && (
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search briefs, carousels and memory"
+                      aria-label="Search the feed"
+                      autoFocus={searchOpen && !searchQuery}
+                      className="arc-input min-h-[44px] w-full pl-10 pr-4 text-[15px]"
+                    />
+                  </div>
+                )}
+  
+                {/* One filter row: status, then channels; agent filter lives on the Agents screen */}
+                <div className="-mx-4 flex items-center gap-1.5 overflow-x-auto px-4 pb-1 no-scrollbar sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'urgent', label: 'Urgent' },
+                      { id: 'unread', label: 'Unread', count: unreadPostsCount },
+                    ] as const
+                  ).map((opt) => {
+                    const active = activeTab === 'feed' && priorityFilter === opt.id && selectedChannel === 'all';
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('feed');
+                          setSelectedChannel('all');
+                          setPriorityFilter(opt.id);
+                        }}
+                        aria-pressed={active}
+                        className={feedChipClass(active)}
+                      >
+                        {opt.label}
+                        {'count' in opt && opt.count > 0 && chipCount(opt.count)}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab(activeTab === 'decisions' ? 'feed' : 'decisions')}
+                    aria-pressed={activeTab === 'decisions'}
+                    className={feedChipClass(activeTab === 'decisions')}
+                  >
+                    Decisions
+                    {pendingDecisionsCount > 0 && chipCount(pendingDecisionsCount)}
+                  </button>
+                  <span className="mx-1 h-5 w-px shrink-0 bg-[var(--border-strong)]" aria-hidden="true" />
+                  {[SAVED_CHANNEL, ...allChannels].map((ch) => {
+                    const active = selectedChannel === ch;
+                    return (
+                      <button
+                        key={ch}
+                        type="button"
+                        onClick={() => handleChannelJump(active ? 'all' : ch)}
+                        aria-pressed={active}
+                        className={feedChipClass(active)}
+                      >
+                        {ch === SAVED_CHANNEL ? (
+                          <Bookmark className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        ) : isChannelPrivate(ch) ? (
+                          <LockDuotoneIcon className="h-4 w-4 shrink-0 text-[var(--warning)]" />
+                        ) : (
+                          <i
+                            className={`h-1.5 w-1.5 shrink-0 rounded-[1px] ${
+                              ch === MAIN_CHANNEL ? 'bg-[var(--accent-text)]' : 'bg-[var(--text-muted)]'
+                            }`}
+                            aria-hidden="true"
+                          />
+                        )}
+                        {ch}
+                        {(unreadByChannel.get(ch) ?? 0) > 0 && chipCount(unreadByChannel.get(ch) ?? 0)}
+                      </button>
+                    );
+                  })}
+                </div>
+  
+                {selectedAgentObj && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAgentId(null)}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-[var(--control-radius)] bg-[var(--bg-surface-hover)] pl-1.5 pr-3 text-[14px] font-medium text-[var(--text-primary)]"
+                  >
+                    <AgentAvatar
+                      name={selectedAgentObj.name}
+                      platform={selectedAgentObj.platform}
+                      lastActiveAt={selectedAgentObj.last_active_at}
+                      customAvatarUrl={customAvatars[selectedAgentObj.id]}
+                      size="xs"
+                      showStatusDot={false}
+                    />
+                    Only {selectedAgentObj.name}
+                    <X className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              !isChatView &&
+              activeTab !== 'preferences' && (
+                <h1 className="mb-4 text-[32px] font-[850] leading-[1.05] tracking-[-0.02em] text-[var(--text-primary)]">
+                  {pageHeading}
+                </h1>
+              )
+            )}
+  
+            {isChatView && <h1 className="sr-only">Chat</h1>}
+            {centerBodyContent}
+      </>
   );
 
   return (
     <div
       data-layout={uiLayout}
-      className={`min-h-screen overflow-x-clip text-[var(--text-primary)] transition-colors duration-200 ${
-        isBento ? 'bento-spatial-bg' : 'slate-workbench-bg'
-      }`}
+      className="bento-spatial-bg min-h-screen overflow-x-clip text-[var(--text-primary)]"
     >
       {/* Hidden shared file input for custom bot profile photo upload */}
       <input
@@ -1090,1103 +1203,257 @@ function ArcFeedShell() {
         aria-hidden="true"
       />
 
-      {isBento ? (
-        /* ================================================================= */
-        /* LAYOUT 1 (DEFAULT): BENTO SPATIAL                                 */
-        /* Floating obsidian Bento grid (desktop) + floating dock (mobile)   */
-        /* ================================================================= */
-        <>
-          {/* BENTO MOBILE & TABLET HEADER (< lg) */}
-          <header className="arc-header-blur sticky top-0 z-30 border-b border-[var(--border-subtle)] pt-safe lg:hidden">
-            <div className="mx-auto flex h-14 max-w-[1380px] items-center justify-between gap-2 px-3.5 sm:px-5">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedAgentId(null);
-                  setSelectedChannel('all');
-                  setActiveTab('feed');
-                }}
-                className="flex shrink-0 items-center focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-                aria-label="ArcFeed Home"
-              >
-                <ArcFeedWordmark variant="mobile" />
-              </button>
+      {/* ================================================================= */}
+      {/* SHELL (AI Studio brief): phone tab bar < 640, floating dock       */}
+      {/* 640-1023 with Agents, left rail >= 1024. One layout, no branches. */}
+      {/* ================================================================= */}
 
-              {/* TABLET TOP NAVIGATION (md to < lg): Keep Agents, add Chat & prominent + Card */}
-              <nav
-                aria-label="Tablet navigation"
-                className="hidden items-center gap-1 md:flex"
-              >
-                {navItems
-                  .filter((item) => item.id !== 'preferences')
-                  .map((item) => {
-                    const Icon = item.icon;
-                    const active = activeTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setActiveTab(item.id)}
-                        className={`relative inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                          active
-                            ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                            : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <Icon
-                          className={`h-4 w-4 shrink-0 ${
-                            active ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'
-                          }`}
-                          active={active}
-                        />
-                        <span>{item.label}</span>
-                        {'count' in item && item.count > 0 && (
-                          <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[9.5px] font-bold leading-none tabular-nums text-white">
-                            {item.count}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-              </nav>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openComposer()}
-                  className="arc-btn-primary hidden min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap md:inline-flex"
-                >
-                  <ComposeCardIcon className="h-3.5 w-3.5" active />
-                  <span>+ Card</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNotificationsOpen(true)}
-                  className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-                  aria-label="Notifications"
-                >
-                  <Bell className="h-4 w-4" />
-                  {unreadNotificationCount > 0 && (
-                    <span className="absolute -right-0.5 -top-0.5 flex min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9.5px] font-bold leading-4 tabular-nums text-white">
-                      {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab(activeTab === 'preferences' ? 'feed' : 'preferences')}
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-colors ${
-                    activeTab === 'preferences'
-                      ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                  aria-label="Settings and Preferences"
-                >
-                  <SettingsIcon className="h-4.5 w-4.5" active={activeTab === 'preferences'} />
-                </button>
-              </div>
-            </div>
-          </header>
-
-          {/* BENTO 12-COLUMN FLOATING GRID */}
-          <div className="mx-auto w-full max-w-[1380px] px-3.5 pb-28 pt-4 sm:px-6 md:pb-12 lg:grid lg:grid-cols-12 lg:items-start lg:gap-6 lg:pt-6">
-            {/* BENTO LEFT RAIL: Clean borderless floating navigation */}
-            <aside className="sticky top-6 hidden space-y-5 lg:col-span-3 lg:block">
-              <div className="flex items-center justify-between gap-2 px-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedAgentId(null);
-                    setSelectedChannel('all');
-                    setActiveTab('feed');
-                  }}
-                  className="flex items-center text-left"
-                >
-                  <ArcFeedWordmark variant="full" size="md" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNotificationsOpen(true)}
-                  title="Notifications"
-                  aria-label="Notifications"
-                  className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors"
-                >
-                  <Bell className="h-4 w-4" />
-                  {unreadNotificationCount > 0 && (
-                    <span className="absolute -right-1 -top-1 flex min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9.5px] font-bold leading-4 tabular-nums text-white">
-                      {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
-                    </span>
-                  )}
-                </button>
-              </div>
-
-              {/* Prominent + Card Primary Action */}
-              <button
-                type="button"
-                onClick={() => openComposer()}
-                className="arc-btn-primary flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold shadow-lg shadow-violet-950/30 whitespace-nowrap"
-              >
-                <ComposeCardIcon className="h-4.5 w-4.5" active />
-                <span>+ Card</span>
-              </button>
-
-              <nav className="space-y-1" aria-label="Primary navigation">
-                {navItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setActiveTab(item.id)}
-                      className={`flex min-h-[42px] w-full items-center justify-between rounded-xl border px-3.5 text-sm font-medium transition-all whitespace-nowrap ${
-                        active
-                          ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                          : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-3">
-                        <Icon
-                          className={`h-4.5 w-4.5 shrink-0 ${
-                            active ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'
-                          }`}
-                          active={active}
-                        />
-                        {item.label}
-                      </span>
-                      {'count' in item && item.count > 0 && (
-                        <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums text-white">
-                          {item.count}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </nav>
-
-              {/* Channels Quick List with pinned #saved */}
-              <div className="border-t border-[var(--border-subtle)] pt-3.5 space-y-1">
-                <div className="px-3 pb-1 font-mono text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
-                  Channels
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleChannelJump(selectedChannel === SAVED_CHANNEL ? 'all' : SAVED_CHANNEL)
-                  }
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-1.5 font-mono text-xs transition-colors ${
-                    selectedChannel === SAVED_CHANNEL && isTimelineView
-                      ? 'bg-amber-400/15 font-semibold text-amber-200 ring-1 ring-amber-400/35'
-                      : 'text-amber-300/85 hover:bg-amber-400/10 hover:text-amber-200'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 truncate">
-                    <SavedIcon
-                      className="h-3.5 w-3.5 shrink-0"
-                      active={selectedChannel === SAVED_CHANNEL && isTimelineView}
-                    />
-                    <span>{SAVED_CHANNEL}</span>
-                  </span>
-                  {savedPostMap.savedPostIds.size > 0 && (
-                    <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-amber-300/90">
-                      {savedPostMap.savedPostIds.size}
-                    </span>
-                  )}
-                </button>
-                {allChannels.slice(0, 8).map((ch) => {
-                  const active = selectedChannel === ch && isTimelineView;
-                  const isPrivate = isChannelPrivate(ch);
-                  return (
-                    <button
-                      key={ch}
-                      type="button"
-                      onClick={() => handleChannelJump(selectedChannel === ch ? 'all' : ch)}
-                      className={`flex w-full items-center justify-between rounded-lg px-3 py-1.5 font-mono text-xs transition-colors ${
-                        active
-                          ? 'bg-white/10 font-semibold text-[var(--text-primary)]'
-                          : 'text-[var(--text-muted)] hover:bg-white/[0.04] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      <span className="truncate">{ch}</span>
-                      {isPrivate && (
-                        <LockDuotoneIcon className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Account & PWA Footer */}
-              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-3.5 px-1">
-                <PWAInstallButton compact />
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                      {user.displayName || 'Account'}
-                    </div>
-                    <div className="truncate text-[11px] text-[var(--text-muted)]">
-                      {user.email}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => logOut()}
-                    className="arc-btn-secondary flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
-                    title="Sign out"
-                    aria-label="Sign out"
-                  >
-                    <LogOut className="h-4 w-4 text-[var(--text-secondary)]" />
-                  </button>
-                </div>
-              </div>
-            </aside>
-
-            {/* BENTO CENTER STREAM (expands to 9 cols for Direct Chat on desktop) */}
-            <main className={`min-w-0 ${isChatView ? 'lg:col-span-9' : 'lg:col-span-6'}`}>
-              <div className="mb-4 space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <h1 className="truncate text-xl font-bold tracking-tight text-[var(--text-primary)]">
-                      {pageHeading}
-                    </h1>
-                    {selectedAgentObj && isTimelineView && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedAgentId(null)}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap"
-                      >
-                        <span className="max-w-[120px] truncate">{selectedAgentObj.name}</span>
-                        <X className="h-3 w-3 shrink-0" />
-                      </button>
-                    )}
-                  </div>
-
-                  {isTimelineView && (
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void flushAndRefresh()}
-                        disabled={isRefreshing}
-                        title={
-                          feedSyncPrefs.refreshMode === 'live'
-                            ? 'Refresh feed (Live updates active)'
-                            : feedSyncPrefs.refreshMode === 'interval'
-                              ? `Refresh feed now (Auto-refreshes every ${feedSyncPrefs.refreshIntervalSec}s)`
-                              : 'Refresh feed now'
-                        }
-                        aria-label="Refresh feed"
-                        className="relative flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-60 transition-colors"
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin text-[var(--accent)]' : ''}`}
-                        />
-                        {queuedNewCount > 0 && (
-                          <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-[var(--accent)]" />
-                        )}
-                      </button>
-
-                      <div
-                        className="flex shrink-0 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
-                        role="group"
-                        aria-label="Priority filter"
-                      >
-                        {(
-                          [
-                            { id: 'all', label: 'All' },
-                            { id: 'urgent', label: 'Urgent' },
-                            { id: 'unread', label: 'Unread' },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => setPriorityFilter(opt.id)}
-                            className={`min-h-[30px] rounded-full px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                              priorityFilter === opt.id
-                                ? 'bg-[var(--accent)] text-white'
-                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {isTimelineView && (
-                  <>
-                    {/* Floating Obsidian Search Bar */}
-                    <div className="relative">
-                      <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
-                      <input
-                        type="search"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Search briefs, carousels, or memory..."
-                        className="min-h-[42px] w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-10 pr-4 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none transition-colors"
-                      />
-                    </div>
-
-                    {/* Horizontal Agent Filter Pills (Visible on BOTH Mobile AND Desktop) */}
-                    {agents.length > 0 && (
-                      <div className="flex items-center gap-2 overflow-x-auto py-0.5 no-scrollbar">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedAgentId(null)}
-                          className={`shrink-0 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                            selectedAgentId === null
-                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          All Agents
-                        </button>
-                        {agents.map((a) => {
-                          const active = selectedAgentId === a.id;
-                          return (
-                            <button
-                              key={a.id}
-                              type="button"
-                              onClick={() => handleAgentToggle(a.id)}
-                              className={`flex shrink-0 items-center gap-2 rounded-xl border py-1 pl-1.5 pr-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                                active
-                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                              }`}
-                            >
-                              <AgentAvatar
-                                name={a.name}
-                                platform={a.platform}
-                                lastActiveAt={a.last_active_at}
-                                customAvatarUrl={customAvatars[a.id]}
-                                size="xs"
-                                showStatusDot={false}
-                              />
-                              <span>{a.name}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* High-Contrast White-on-Obsidian Rounded-Full Channel Pills (with pinned #saved) */}
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedChannel('all')}
-                        className={`min-h-[30px] shrink-0 whitespace-nowrap rounded-full border px-3 font-mono text-[11.5px] transition-colors ${
-                          selectedChannel === 'all'
-                            ? 'border-white bg-white font-semibold text-black'
-                            : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        All Channels
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSelectedChannel(
-                            selectedChannel === SAVED_CHANNEL ? 'all' : SAVED_CHANNEL,
-                          )
-                        }
-                        className={`inline-flex min-h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 font-mono text-[11.5px] transition-colors ${
-                          selectedChannel === SAVED_CHANNEL
-                            ? 'border-amber-300 bg-amber-300 font-semibold text-black'
-                            : 'border-amber-400/35 bg-amber-400/10 text-amber-200 hover:border-amber-300/60'
-                        }`}
-                      >
-                        <SavedIcon
-                          className="h-3.5 w-3.5 shrink-0"
-                          active={selectedChannel === SAVED_CHANNEL}
-                        />
-                        <span>{SAVED_CHANNEL}</span>
-                        {savedPostMap.savedPostIds.size > 0 && (
-                          <span className="font-mono text-[10px] opacity-80">
-                            {savedPostMap.savedPostIds.size}
-                          </span>
-                        )}
-                      </button>
-                      {allChannels.map((ch) => (
-                        <button
-                          key={ch}
-                          type="button"
-                          onClick={() => setSelectedChannel(ch)}
-                          className={`inline-flex min-h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-3 font-mono text-[11.5px] transition-colors ${
-                            selectedChannel === ch
-                              ? 'border-white bg-white font-semibold text-black'
-                              : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {isChannelPrivate(ch) && (
-                            <LockDuotoneIcon className="h-3 w-3 shrink-0" />
-                          )}
-                          {ch}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {centerBodyContent}
-            </main>
-
-            {/* BENTO RIGHT RAIL (hidden in Direct Chat so chat gets full desktop width) */}
-            {!isChatView && (
-              <aside className="sticky top-6 hidden lg:col-span-3 lg:block">
-                {connectedAgentsCard}
-              </aside>
-            )}
-          </div>
-
-          {/* BENTO MOBILE FLOATING GLASS DOCK (< md): Feed | + Card | Chat | Decisions | Channels */}
-          <nav
-            aria-label="Mobile bottom navigation"
-            className="fixed bottom-3 left-3 right-3 z-40 rounded-2xl border border-white/12 bg-[#111318]/94 px-1.5 py-1 shadow-2xl backdrop-blur-xl pb-safe md:hidden"
+      {/* DESKTOP RAIL (>= lg) */}
+      <aside
+        className="fixed inset-y-0 left-0 z-30 hidden w-[var(--rail)] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 pb-4 pt-5 lg:flex"
+        aria-label="Primary"
+      >
+        <div className="mb-6 flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedAgentId(null);
+            setSelectedChannel('all');
+            setActiveTab('feed');
+          }}
+          className="flex min-w-0 flex-1 items-center rounded-[var(--control-radius)] px-2"
+          aria-label="ArcFeed home"
+        >
+          <ArcFeedWordmark variant="full" size="md" />
+        </button>
+          <button
+            type="button"
+            onClick={() => setNotificationsOpen(true)}
+            className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--control-radius)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+            aria-label={`Notifications${unreadNotificationCount ? `, ${unreadNotificationCount} unread` : ''}`}
           >
-            <div className="grid h-14 grid-cols-5 items-center gap-1">
-              {(
-                [
-                  { id: 'feed', label: 'Feed', icon: FeedIcon },
-                  { id: 'compose', label: '+ Card', icon: ComposeCardIcon },
-                  { id: 'chat', label: 'Chat', icon: ChatIcon, isPrimary: true },
-                  {
-                    id: 'decisions',
-                    label: 'Decisions',
-                    icon: DecisionsIcon,
-                    badge: pendingDecisionsCount,
-                  },
-                  { id: 'channels', label: 'Channels', icon: ChannelsIcon },
-                ] as const
-              ).map((tab) => {
-                const Icon = tab.icon;
-                if (tab.id === 'chat') {
-                  const active = activeTab === 'chat';
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setActiveTab('chat')}
-                      aria-current={active ? 'page' : undefined}
-                      className={`arc-btn-primary flex h-12 flex-col items-center justify-center gap-0.5 rounded-xl px-1 shadow-md shadow-violet-950/40 transition-all ${
-                        active ? 'ring-2 ring-white/40 brightness-110' : ''
-                      }`}
-                    >
-                      <Icon className="h-5 w-5" active />
-                      <span className="text-[10px] font-bold tracking-tight whitespace-nowrap">
-                        {tab.label}
-                      </span>
-                    </button>
-                  );
-                }
-                if (tab.id === 'compose') {
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => openComposer()}
-                      aria-label="Create new card"
-                      className={`relative flex h-12 flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
-                        composerOpen
-                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                          : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      <Icon className="h-5 w-5" active={composerOpen} />
-                      <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">
-                        {tab.label}
-                      </span>
-                    </button>
-                  );
-                }
-                const active = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`relative flex h-12 flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
-                      active
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                        : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    <div className="relative">
-                      <Icon className="h-5 w-5" active={active} />
-                      {'badge' in tab && tab.badge > 0 && (
-                        <span className="absolute -right-2.5 -top-1 rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold leading-3.5 tabular-nums text-white">
-                          {tab.badge}
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[10px] font-medium tracking-tight">{tab.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </nav>
-        </>
-      ) : (
-        /* ================================================================= */
-        /* LAYOUT 2: STUDIO SLATE                                            */
-        /* Full-width pinned top command bar + bordered 3-column workbench   */
-        /* ================================================================= */
-        <>
-          {/* STUDIO SLATE FULL-WIDTH PINNED TOP COMMAND BAR (All Screen Sizes) */}
-          <header className="sticky top-0 z-30 border-b border-[var(--rail-border)] bg-[#0A111F]/95 backdrop-blur-xl pt-safe">
-            <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-3 px-3.5 lg:px-5">
-              {/* Left: Brand Lockup + Breadcrumb */}
-              <div className="flex min-w-0 items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedAgentId(null);
-                    setSelectedChannel('all');
-                    setActiveTab('feed');
-                  }}
-                  className="flex shrink-0 items-center focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-                  aria-label="ArcFeed Home"
-                >
-                  <ArcFeedWordmark variant="full" size="sm" />
-                </button>
-                <span className="hidden text-[var(--border-strong)] lg:inline" aria-hidden="true">
-                  /
-                </span>
-                <span className="hidden truncate font-mono text-xs font-medium text-[var(--text-secondary)] lg:inline">
-                  {pageHeading}
-                </span>
-              </div>
+            <Bell className="h-5 w-5" />
+            {unreadNotificationCount > 0 && (
+              <span className="absolute right-1 top-1 min-w-[16px] rounded-full bg-[var(--accent)] px-1 text-center font-mono text-[10px] font-semibold leading-4 tabular-nums text-[var(--text-ink)]">
+                {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
+              </span>
+            )}
+          </button>
+        </div>
 
-              {/* Tablet Top Navigation (md to < lg): Keep Agents, add Chat */}
-              <nav
-                aria-label="Tablet navigation"
-                className="hidden items-center gap-1 md:flex lg:hidden"
+        <nav className="space-y-1" aria-label="Primary navigation">
+          {railItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex min-h-[44px] w-full items-center gap-3 rounded-[var(--control-radius)] px-3 text-[15px] font-semibold transition-colors ${
+                  active
+                    ? 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+                }`}
               >
-                {navItems
-                  .filter((item) => item.id !== 'preferences')
-                  .map((item) => {
-                    const Icon = item.icon;
-                    const active = activeTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setActiveTab(item.id)}
-                        className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[11.5px] font-semibold transition-colors whitespace-nowrap ${
-                          active
-                            ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                            : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <Icon
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            active ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'
-                          }`}
-                          active={active}
-                        />
-                        <span>{item.label}</span>
-                        {'count' in item && item.count > 0 && (
-                          <span className="rounded bg-[var(--accent)] px-1 py-0.5 font-mono text-[9.5px] font-bold leading-none tabular-nums text-white">
-                            {item.count}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-              </nav>
+                <Icon className="h-[22px] w-[22px] shrink-0" active={active} />
+                <span className="flex-1 text-left">{item.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => openComposer()}
+            className="arc-btn-primary !mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[var(--control-radius)] px-3 text-[15px] font-semibold"
+          >
+            <Plus className="h-5 w-5" />
+            New card
+          </button>
+          <button
+            type="button"
+            onClick={() => openSettings(null)}
+            aria-current={activeTab === 'preferences' ? 'page' : undefined}
+            className={`!mt-3 flex min-h-[44px] w-full items-center gap-3 rounded-[var(--control-radius)] px-3 text-[15px] font-semibold transition-colors ${
+              activeTab === 'preferences'
+                ? 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <SettingsIcon className="h-[22px] w-[22px] shrink-0" active={activeTab === 'preferences'} />
+            Settings
+          </button>
+        </nav>
 
-              {/* Center: Global Workbench Search (Desktop) */}
-              {isTimelineView && (
-                <div className="relative hidden max-w-md flex-1 lg:block">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Filter stream by title, channel, or agent..."
-                    className="arc-input h-9 w-full pl-8.5 pr-3 text-xs"
-                  />
-                </div>
-              )}
-
-              {/* Right: + Card (Tablet/Desktop) + Notifications + Settings + Account */}
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openComposer()}
-                  className="arc-btn-primary hidden min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg px-3 font-mono text-xs font-semibold whitespace-nowrap md:inline-flex"
-                >
-                  <ComposeCardIcon className="h-3.5 w-3.5" active />
-                  <span>+ Card</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setNotificationsOpen(true)}
-                  title="Notifications"
-                  aria-label="Notifications"
-                  className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors"
-                >
-                  <Bell className="h-4 w-4" />
-                  {unreadNotificationCount > 0 && (
-                    <span className="absolute -right-1 -top-1 flex min-w-[16px] items-center justify-center rounded bg-[var(--accent)] px-1 font-mono text-[9.5px] font-bold leading-4 tabular-nums text-white">
-                      {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTab(activeTab === 'preferences' ? 'feed' : 'preferences')}
-                  className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors lg:hidden ${
-                    activeTab === 'preferences'
-                      ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                  }`}
-                  aria-label="Settings"
-                >
-                  <SettingsIcon className="h-4.5 w-4.5" active={activeTab === 'preferences'} />
-                </button>
-
-                <div className="hidden items-center gap-2 border-l border-[var(--border-subtle)] pl-2.5 lg:flex">
-                  <div className="text-right">
-                    <div className="max-w-[120px] truncate text-xs font-semibold text-[var(--text-primary)]">
-                      {user.displayName || 'Account'}
-                    </div>
-                    <div className="max-w-[140px] truncate font-mono text-[10px] text-[var(--text-muted)]">
-                      {user.email}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => logOut()}
-                    className="arc-btn-secondary flex h-8 w-8 items-center justify-center rounded-lg"
-                    title="Sign out"
-                    aria-label="Sign out"
-                  >
-                    <LogOut className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </header>
-
-          {/* STUDIO SLATE 3-COLUMN ARCHITECTURAL WORKBENCH */}
-          <div className="mx-auto flex w-full max-w-[1440px]">
-            {/* SLATE LEFT SIDEBAR (Full-height vertical border-r rail) */}
-            <aside className="sticky top-14 hidden h-[calc(100vh-3.5rem)] w-[240px] shrink-0 flex-col justify-between border-r border-[var(--rail-border)] bg-[#0B1222]/85 px-3 py-4 lg:flex">
-              <div className="space-y-4 overflow-y-auto no-scrollbar">
-                {/* Prominent + Card CTA */}
-                <button
-                  type="button"
-                  onClick={() => openComposer()}
-                  className="arc-btn-primary flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg px-3 font-mono text-xs font-semibold whitespace-nowrap"
-                >
-                  <ComposeCardIcon className="h-4 w-4" active />
-                  <span>+ Card</span>
-                </button>
-
-                <div>
-                  <div className="px-2.5 pb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    Navigation
-                  </div>
-                  <nav className="space-y-0.5" aria-label="Primary navigation">
-                    {navItems.map((item) => {
-                      const Icon = item.icon;
-                      const active = activeTab === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => setActiveTab(item.id)}
-                          className={`flex min-h-[38px] w-full items-center justify-between rounded-lg border px-2.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
-                            active
-                              ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                              : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2.5">
-                            <Icon
-                              className={`h-4 w-4 shrink-0 ${
-                                active ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'
-                              }`}
-                              active={active}
-                            />
-                            {item.label}
-                          </span>
-                          {'count' in item && item.count > 0 && (
-                            <span className="rounded bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-white">
-                              {item.count}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </nav>
-                </div>
-
-                {/* Channel Directory in Sidebar with pinned #saved */}
-                <div className="border-t border-[var(--border-subtle)] pt-4">
-                  <div className="px-2.5 pb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    Channel Scopes
-                  </div>
-                  <div className="space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleChannelJump(
-                          selectedChannel === SAVED_CHANNEL ? 'all' : SAVED_CHANNEL,
-                        )
-                      }
-                      className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 font-mono text-[11.5px] transition-colors ${
-                        selectedChannel === SAVED_CHANNEL && isTimelineView
-                          ? 'bg-amber-400/20 font-semibold text-amber-200 ring-1 ring-amber-400/40'
-                          : 'text-amber-300/85 hover:bg-amber-400/10 hover:text-amber-200'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 truncate">
-                        <SavedIcon
-                          className="h-3.5 w-3.5 shrink-0"
-                          active={selectedChannel === SAVED_CHANNEL && isTimelineView}
-                        />
-                        <span>{SAVED_CHANNEL}</span>
-                      </span>
-                      {savedPostMap.savedPostIds.size > 0 && (
-                        <span className="shrink-0 font-mono text-[10px] tabular-nums">
-                          {savedPostMap.savedPostIds.size}
-                        </span>
-                      )}
-                    </button>
-                    {allChannels.map((ch) => {
-                      const active = selectedChannel === ch && isTimelineView;
-                      const isPrivate = isChannelPrivate(ch);
-                      return (
-                        <button
-                          key={ch}
-                          type="button"
-                          onClick={() => handleChannelJump(selectedChannel === ch ? 'all' : ch)}
-                          className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 font-mono text-[11.5px] transition-colors ${
-                            active
-                              ? 'bg-[var(--accent)] font-semibold text-white'
-                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          <span className="truncate">{ch}</span>
-                          {isPrivate && (
-                            <LockDuotoneIcon className="h-3 w-3 shrink-0" />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              <div className="border-t border-[var(--border-subtle)] pt-3">
-                <PWAInstallButton compact />
-              </div>
-            </aside>
-
-            {/* SLATE CENTER WORKBENCH */}
-            <main
-              className={`min-w-0 flex-1 pb-24 md:pb-12 ${
-                isChatView ? '' : 'lg:border-r lg:border-[var(--rail-border)]'
-              }`}
+        <div className="mt-6 min-h-0 flex-1 overflow-y-auto no-scrollbar">
+          <div className="flex items-center justify-between px-3 pb-2">
+            <span className="text-[13px] font-semibold text-[var(--text-muted)]">Channels</span>
+            <button
+              type="button"
+              onClick={() => openSettings('channels')}
+              className="rounded-[var(--control-radius)] px-2 py-1 text-[13px] font-semibold text-[var(--accent-text)] hover:bg-[var(--bg-surface)]"
             >
-              {/* Docked Workbench Sub-Toolbar */}
-              <div className="border-b border-[var(--rail-border)] bg-[#101A2F]/85 px-4 py-3">
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <h1 className="truncate text-base font-bold tracking-tight text-[var(--text-primary)]">
-                      {pageHeading}
-                    </h1>
-                    {selectedAgentObj && isTimelineView && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedAgentId(null)}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--text-primary)] whitespace-nowrap"
-                      >
-                        <span className="max-w-[120px] truncate">{selectedAgentObj.name}</span>
-                        <X className="h-3 w-3 shrink-0" />
-                      </button>
-                    )}
-                  </div>
-
-                  {isTimelineView && (
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void flushAndRefresh()}
-                        disabled={isRefreshing}
-                        title={
-                          feedSyncPrefs.refreshMode === 'live'
-                            ? 'Refresh feed (Live updates active)'
-                            : feedSyncPrefs.refreshMode === 'interval'
-                              ? `Refresh feed now (Auto-refreshes every ${feedSyncPrefs.refreshIntervalSec}s)`
-                              : 'Refresh feed now'
-                        }
-                        aria-label="Refresh feed"
-                        className="relative flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-60 transition-colors"
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin text-[var(--accent)]' : ''}`}
-                        />
-                        {queuedNewCount > 0 && (
-                          <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--accent)]" />
-                        )}
-                      </button>
-
-                      <div
-                        className="flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5"
-                        role="group"
-                        aria-label="Priority filter"
-                      >
-                        {(
-                          [
-                            { id: 'all', label: 'All' },
-                            { id: 'urgent', label: 'Urgent' },
-                            { id: 'unread', label: 'Unread' },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => setPriorityFilter(opt.id)}
-                            className={`min-h-[28px] rounded-md px-2.5 font-mono text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                              priorityFilter === opt.id
-                                ? 'bg-[var(--accent)] text-white'
-                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {isTimelineView && (
-                  <div className="mt-2.5 space-y-2">
-                    {/* Mobile Search inside toolbar */}
-                    <div className="relative lg:hidden">
-                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-                      <input
-                        type="search"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Filter stream by title, channel, or agent..."
-                        className="arc-input h-9 w-full pl-8.5 pr-3 text-xs"
-                      />
-                    </div>
-
-                    {/* Rectangular Monospace Channel Tabs (with pinned #saved) */}
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedChannel('all')}
-                        className={`min-h-[30px] shrink-0 whitespace-nowrap rounded-md border px-2.5 font-mono text-[11px] font-medium transition-colors ${
-                          selectedChannel === 'all'
-                            ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        All channels
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSelectedChannel(
-                            selectedChannel === SAVED_CHANNEL ? 'all' : SAVED_CHANNEL,
-                          )
-                        }
-                        className={`inline-flex min-h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 font-mono text-[11px] font-medium transition-colors ${
-                          selectedChannel === SAVED_CHANNEL
-                            ? 'border-amber-400 bg-amber-400 font-semibold text-black'
-                            : 'border-amber-400/35 bg-amber-400/10 text-amber-200 hover:border-amber-300/60'
-                        }`}
-                      >
-                        <SavedIcon
-                          className="h-3.5 w-3.5 shrink-0"
-                          active={selectedChannel === SAVED_CHANNEL}
-                        />
-                        <span>{SAVED_CHANNEL}</span>
-                        {savedPostMap.savedPostIds.size > 0 && (
-                          <span className="font-mono text-[10px] opacity-80">
-                            {savedPostMap.savedPostIds.size}
-                          </span>
-                        )}
-                      </button>
-                      {allChannels.map((ch) => (
-                        <button
-                          key={ch}
-                          type="button"
-                          onClick={() => setSelectedChannel(ch)}
-                          className={`inline-flex min-h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2.5 font-mono text-[11px] font-medium transition-colors ${
-                            selectedChannel === ch
-                              ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {isChannelPrivate(ch) && (
-                            <LockDuotoneIcon className="h-3 w-3 shrink-0" />
-                          )}
-                          {ch}
-                        </button>
-                      ))}
-                    </div>
-
-                    {/* Mobile / Tablet Agent Filter Row */}
-                    {agents.length > 0 && (
-                      <div className="flex items-center gap-1.5 overflow-x-auto pt-0.5 no-scrollbar lg:hidden">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedAgentId(null)}
-                          className={`min-h-[28px] shrink-0 rounded-md border px-2.5 font-mono text-[11px] font-medium transition-colors whitespace-nowrap ${
-                            selectedAgentId === null
-                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          All bots
-                        </button>
-                        {agents.map((a) => (
-                          <button
-                            key={a.id}
-                            type="button"
-                            onClick={() => handleAgentToggle(a.id)}
-                            className={`flex min-h-[28px] shrink-0 items-center gap-1.5 rounded-md border pl-1 pr-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                              selectedAgentId === a.id
-                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                                : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)]'
-                            }`}
-                          >
-                            <AgentAvatar
-                              name={a.name}
-                              platform={a.platform}
-                              lastActiveAt={a.last_active_at}
-                              customAvatarUrl={customAvatars[a.id]}
-                              size="xs"
-                              showStatusDot={false}
-                            />
-                            <span>{a.name}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="p-4 sm:p-5">{centerBodyContent}</div>
-            </main>
-
-            {/* SLATE RIGHT INSPECTOR RAIL (hidden in Direct Chat so chat gets full workbench width) */}
-            {!isChatView && (
-              <aside className="sticky top-14 hidden h-[calc(100vh-3.5rem)] w-[320px] shrink-0 overflow-y-auto bg-[#0B1222]/75 p-4 lg:block">
-                {connectedAgentsCard}
-              </aside>
-            )}
+              Manage
+            </button>
           </div>
+          {[SAVED_CHANNEL, ...allChannels].map((ch) => {
+            const active = selectedChannel === ch && isTimelineView;
+            const count = ch === SAVED_CHANNEL ? savedPostMap.savedPostIds.size : 0;
+            return (
+              <button
+                key={ch}
+                type="button"
+                onClick={() => handleChannelJump(selectedChannel === ch ? 'all' : ch)}
+                className={`flex min-h-[36px] w-full items-center gap-2 rounded-[var(--control-radius)] px-3 text-sm transition-colors ${
+                  active
+                    ? 'bg-[var(--bg-surface-elevated)] font-semibold text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span className="flex-1 truncate text-left">{ch}</span>
+                {count > 0 && <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">{count}</span>}
+                {ch !== SAVED_CHANNEL && isChannelPrivate(ch) && (
+                  <LockDuotoneIcon className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
+                )}
+              </button>
+            );
+          })}
+        </div>
 
-          {/* STUDIO SLATE EDGE-TO-EDGE DOCKED BOTTOM BAR (< md): Feed | + Card | Chat | Decisions | Channels */}
-          <nav
-            aria-label="Mobile bottom navigation"
-            className="fixed bottom-0 left-0 right-0 z-40 border-t border-[var(--rail-border)] bg-[#0A111F]/96 backdrop-blur-xl pb-safe md:hidden"
+        <div className="mt-4 space-y-3 border-t border-[var(--border-subtle)] pt-4">
+          <PWAInstallButton compact />
+          <button
+            type="button"
+            onClick={() => openSettings('feedback')}
+            className="flex min-h-[44px] w-full items-center gap-3 rounded-[var(--control-radius)] px-3 text-sm font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
           >
-            <div className="grid h-15 grid-cols-5 items-center px-1">
-              {(
-                [
-                  { id: 'feed', label: 'Feed', icon: FeedIcon },
-                  { id: 'compose', label: '+ Card', icon: ComposeCardIcon },
-                  { id: 'chat', label: 'Chat', icon: ChatIcon, isPrimary: true },
-                  {
-                    id: 'decisions',
-                    label: 'Decisions',
-                    icon: DecisionsIcon,
-                    badge: pendingDecisionsCount,
-                  },
-                  { id: 'channels', label: 'Channels', icon: ChannelsIcon },
-                ] as const
-              ).map((tab) => {
-                const Icon = tab.icon;
-                if (tab.id === 'chat') {
-                  const active = activeTab === 'chat';
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setActiveTab('chat')}
-                      aria-current={active ? 'page' : undefined}
-                      className={`arc-btn-primary mx-1 flex h-11 flex-col items-center justify-center gap-0.5 rounded-lg px-1 transition-all ${
-                        active ? 'ring-2 ring-white/40 brightness-110' : ''
-                      }`}
-                    >
-                      <Icon className="h-4.5 w-4.5" active />
-                      <span className="font-mono text-[9.5px] font-bold whitespace-nowrap">
-                        {tab.label}
-                      </span>
-                    </button>
-                  );
-                }
-                if (tab.id === 'compose') {
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => openComposer()}
-                      aria-label="Create new card"
-                      className={`relative flex h-full min-h-[44px] flex-col items-center justify-center gap-0.5 transition-colors ${
-                        composerOpen ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {composerOpen && (
-                        <span
-                          className="absolute top-0 left-3 right-3 h-[2px] bg-[var(--accent)]"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <Icon className="h-4.5 w-4.5" active={composerOpen} />
-                      <span className="font-mono text-[10px] font-medium whitespace-nowrap">
-                        {tab.label}
-                      </span>
-                    </button>
-                  );
-                }
-                const active = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`relative flex h-full min-h-[44px] flex-col items-center justify-center gap-0.5 transition-colors ${
-                      active ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    {active && (
-                      <span
-                        className="absolute top-0 left-3 right-3 h-[2px] bg-[var(--accent)]"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <div className="relative">
-                      <Icon className="h-4.5 w-4.5" active={active} />
-                      {'badge' in tab && tab.badge > 0 && (
-                        <span className="absolute -right-2.5 -top-1 rounded bg-[var(--accent)] px-1 font-mono text-[9px] font-bold leading-3.5 tabular-nums text-white">
-                          {tab.badge}
-                        </span>
-                      )}
-                    </div>
-                    <span className="font-mono text-[10px] font-medium">{tab.label}</span>
-                  </button>
-                );
-              })}
+            <Flag className="h-[18px] w-[18px] shrink-0" />
+            <span className="truncate text-left">Report an issue</span>
+          </button>
+          <div className="flex items-center gap-2 px-1">
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                {agents.length} {agents.length === 1 ? 'agent' : 'agents'} connected
+              </div>
+              <div className="truncate text-xs text-[var(--text-muted)]">{user.email}</div>
             </div>
-          </nav>
-        </>
-      )}
+            <button
+              type="button"
+              onClick={() => logOut()}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--control-radius)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+              aria-label="Sign out"
+            >
+              <LogOut className="h-[18px] w-[18px]" />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <div className="lg:pl-[var(--rail)]">
+        {/* PHONE + TABLET TOP BAR (< lg) */}
+        <header
+          className={`arc-header-blur sticky top-0 z-30 border-b border-[var(--border-subtle)] pt-safe lg:hidden ${
+            isChatView ? 'max-[679px]:hidden' : ''
+          }`}
+        >
+          <div className="flex h-14 items-center gap-2 px-4">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedAgentId(null);
+                setSelectedChannel('all');
+                setActiveTab('feed');
+              }}
+              className="flex min-w-0 flex-1 items-center"
+              aria-label="ArcFeed home"
+            >
+              <ArcFeedWordmark variant="mobile" />
+            </button>
+            {isTimelineView && (
+              <button
+                type="button"
+                onClick={() => setSearchOpen((v) => !v)}
+                aria-expanded={searchOpen}
+                className="flex h-11 w-11 items-center justify-center rounded-[var(--control-radius)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                aria-label="Search"
+              >
+                <Search className="h-5 w-5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen(true)}
+              className="relative flex h-11 w-11 items-center justify-center rounded-[var(--control-radius)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              aria-label={`Notifications${unreadNotificationCount ? `, ${unreadNotificationCount} unread` : ''}`}
+            >
+              <Bell className="h-5 w-5" />
+              {unreadNotificationCount > 0 && (
+                <span className="absolute right-1 top-1.5 min-w-[16px] rounded-full bg-[var(--accent)] px-1 text-center font-mono text-[10px] font-semibold leading-4 tabular-nums text-[var(--text-ink)]">
+                  {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
+                </span>
+              )}
+            </button>
+          </div>
+        </header>
+
+        <main
+          className={`mx-auto w-full px-4 pb-[calc(var(--tabbar)+96px)] pt-4 sm:px-6 lg:px-8 lg:pb-12 lg:pt-6 ${
+            isChatView ? 'max-w-[1200px]' : activeTab === 'preferences' ? 'max-w-[1120px]' : showPostPane ? 'max-w-[1280px]' : 'max-w-[760px]'
+          }`}
+        >
+          {showPhoneDetail && postDetailPane}
+          {showPostPane ? (
+            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] items-start gap-6 lg:gap-8">
+              <div className="min-w-0">{mainColumn}</div>
+              {postDetailPane}
+            </div>
+          ) : (
+            mainColumn
+          )}
+        </main>
+      </div>
+
+      {/* PHONE TAB BAR (< sm) and TABLET DOCK (sm to < lg) */}
+      <nav
+        aria-label="Primary navigation"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border-subtle)] bg-[var(--header-bg)] pb-safe backdrop-blur-xl backdrop-saturate-150 sm:inset-x-auto sm:bottom-4 sm:left-1/2 sm:w-[min(560px,calc(100vw-120px))] sm:-translate-x-1/2 sm:rounded-[var(--card-radius)] sm:border sm:border-[var(--border-strong)] sm:pb-0 lg:hidden"
+      >
+        <div className="grid h-[var(--tabbar)] grid-cols-4 items-center sm:h-16 sm:grid-cols-5">
+          {dockItems.map((tab) => {
+            const Icon = tab.icon;
+            if (tab.id === 'compose') {
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => openComposer()}
+                  className="grid h-full grid-rows-[32px_auto] place-items-center gap-1 text-[11px] font-semibold text-[var(--text-primary)]"
+                >
+                  <span className="flex h-8 w-12 items-center justify-center rounded-[var(--control-radius)] bg-[var(--accent)] text-[var(--text-ink)]">
+                    <Plus className="h-5 w-5" />
+                  </span>
+                  Card
+                </button>
+              );
+            }
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => (tab.id === 'preferences' ? openSettings(null) : setActiveTab(tab.id))}
+                aria-current={active ? 'page' : undefined}
+                className={`${tab.id === 'agents' ? 'hidden sm:grid' : 'grid'} h-full grid-rows-[32px_auto] place-items-center gap-1 text-[11px] font-semibold transition-colors ${
+                  active ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                }`}
+              >
+                <Icon className="h-[22px] w-[22px]" active={active} />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
       <CardComposerModal
         open={composerOpen}
@@ -2213,6 +1480,7 @@ function ArcFeedShell() {
           setPriorityFilter('all');
           setSelectedChannel(createdPost.channel);
           setActiveTab('feed');
+          setOpenPostId(createdPost.id);
           setFocusedPost({
             postId: createdPost.id,
             openThread: false,
@@ -2233,7 +1501,8 @@ function ArcFeedShell() {
           onResolveDecision={resolveDecision}
           onSavePostOrCard={(postId, cardIndex) => toggleReaction(postId, 'save', cardIndex)}
           onAddComment={addUserComment}
-          onOpenVoiceSettings={() => setActiveTab('preferences')}
+          onOpenVoiceSettings={() => openSettings('voice')}
+          hideFabOnPhone={activeTab === 'chat' || activeTab === 'preferences' || showPhoneDetail}
         />
       </Suspense>
 
@@ -2256,13 +1525,19 @@ function ArcFeedShell() {
           onMarkAllRead={markAllNotificationsRead}
           onClearAll={clearNotifications}
           onEnableBrowserNotifications={enableBrowserNotifications}
-          onOpenSettings={() => setActiveTab('preferences')}
+          onOpenSettings={() => openSettings('notifications')}
         />
       )}
 
       <OfflineIndicator />
     </div>
   );
+}
+
+
+/** A decision card still waiting on the owner. */
+function isPendingDecision(post: PostRecord): boolean {
+  return post.post_type === 'decision' && post.status === 'active';
 }
 
 export default function App() {
@@ -2274,7 +1549,7 @@ export default function App() {
       <ErrorBoundary>
         <Suspense
           fallback={
-            <div className="flex min-h-screen items-center justify-center bg-[#07080A] text-sm text-zinc-400">
+            <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--text-secondary)]">
               Loading OAuth consent...
             </div>
           }

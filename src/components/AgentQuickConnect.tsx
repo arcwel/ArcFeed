@@ -11,9 +11,8 @@ import {
   ExternalLink,
   KeyRound,
   Link2,
+  Lock,
   Plus,
-  ShieldAlert,
-  Sparkles,
 } from 'lucide-react';
 import {
   getAgentLiveStatus,
@@ -31,9 +30,7 @@ import {
   type AgentSkillId,
   type AgentSkillPreset,
 } from '../lib/agentSkills';
-import { useUiLayout } from '../lib/uiTheme';
 import { AgentAvatar, BotBrandMark } from './AgentAvatar';
-import { AgentsIcon, LockDuotoneIcon } from './ArcIcons';
 
 interface AgentQuickConnectProps {
   agents: AgentRecord[];
@@ -84,84 +81,29 @@ function formatRelativeTime(iso: string | null): string {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
+/** Preset for a connected agent, used for its role line and models line in the roster. */
+export function getPresetForAgent(agent: AgentRecord): AgentSkillPreset {
+  const id = getPresetIdForAgent(agent);
+  return AGENT_SKILL_PRESETS.find((p) => p.id === id) ?? AGENT_SKILL_PRESETS[0];
+}
+
 const SkillBrandBadge: React.FC<{ preset: AgentSkillPreset; compact?: boolean }> = ({
   preset,
   compact = false,
-}) => {
-  const boxClass = compact
-    ? 'h-8 w-8 rounded-[10px]'
-    : 'h-9 w-9 rounded-[11px]';
-  const iconClass = compact ? 'h-4.5 w-4.5' : 'h-5 w-5';
-
-  if (preset.id === 'chatgpt-dots') {
-    return (
-      <div
-        className={`flex shrink-0 items-center justify-center border ${boxClass}`}
-        style={{
-          background: 'linear-gradient(145deg, #122620 0%, #0C1814 100%)',
-          borderColor: 'rgba(16, 185, 129, 0.36)',
-        }}
-      >
-        <svg viewBox="0 0 28 28" fill="none" className={iconClass} aria-hidden="true">
-          <circle cx="14" cy="14" r="7.5" stroke="#34D399" strokeWidth="1.9" strokeOpacity="0.85" />
-          <circle cx="14" cy="9.2" r="2.1" fill="#6EE7B7" />
-          <circle cx="18.2" cy="16.4" r="2.1" fill="#34D399" />
-          <circle cx="9.8" cy="16.4" r="2.1" fill="#A7F3D0" />
-        </svg>
-      </div>
-    );
-  }
-
-  if (preset.id === 'claude-finance') {
-    return (
-      <div
-        className={`relative flex shrink-0 items-center justify-center border ${boxClass}`}
-        style={{
-          background: 'linear-gradient(145deg, #271913 0%, #10201A 100%)',
-          borderColor: 'rgba(52, 211, 153, 0.4)',
-        }}
-      >
-        <BotBrandMark platform="claude" className={iconClass} />
-        <span className="absolute -bottom-1 -right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full border border-[#0B1210] bg-emerald-500 text-[#04140D]">
-          <LockDuotoneIcon className="h-2 w-2" />
-        </span>
-      </div>
-    );
-  }
-
-  const surfaceMap: Record<AgentPlatform, { bg: string; border: string }> = {
-    claude: {
-      bg: 'linear-gradient(145deg, #271913 0%, #19110E 100%)',
-      border: 'rgba(227, 130, 98, 0.34)',
-    },
-    gemini: {
-      bg: 'linear-gradient(145deg, #161E34 0%, #111626 100%)',
-      border: 'rgba(129, 140, 248, 0.36)',
-    },
-    local_t3: {
-      bg: 'linear-gradient(145deg, #0E241E 0%, #0B1915 100%)',
-      border: 'rgba(52, 211, 153, 0.34)',
-    },
-    muse: {
-      bg: 'linear-gradient(145deg, #121E36 0%, #151428 100%)',
-      border: 'rgba(96, 165, 250, 0.36)',
-    },
-    chatgpt: {
-      bg: 'linear-gradient(145deg, #0D2621 0%, #0A1B18 100%)',
-      border: 'rgba(16, 163, 127, 0.38)',
-    },
-  };
-  const surface = surfaceMap[preset.platform];
-
-  return (
-    <div
-      className={`flex shrink-0 items-center justify-center border ${boxClass}`}
-      style={{ background: surface.bg, borderColor: surface.border }}
-    >
-      <BotBrandMark platform={preset.platform} className={iconClass} />
-    </div>
-  );
-};
+}) => (
+  <span className={`aqc-badge${compact ? ' aqc-badge-sm' : ''}`} aria-hidden="true">
+    {preset.id === 'chatgpt-dots' ? (
+      <BotBrandMark platform="chatgpt" className="aqc-badge-mark" />
+    ) : (
+      <BotBrandMark platform={preset.platform} className="aqc-badge-mark" />
+    )}
+    {preset.financeIsolated && (
+      <span className="aqc-badge-lock">
+        <Lock className="agv-ic-xs" />
+      </span>
+    )}
+  </span>
+);
 
 export const AgentQuickConnect: React.FC<AgentQuickConnectProps> = ({
   agents,
@@ -169,7 +111,6 @@ export const AgentQuickConnect: React.FC<AgentQuickConnectProps> = ({
   onCreateAgent,
   onOpenAgentsTab,
 }) => {
-  const { isBento } = useUiLayout();
   const [selectedId, setSelectedId] = useState<AgentSkillId>('claude-main');
   const [connectingMore, setConnectingMore] = useState(false);
   const [apiKeysByPreset, setApiKeysByPreset] = useState<Partial<Record<AgentSkillId, string>>>({});
@@ -179,6 +120,7 @@ export const AgentQuickConnect: React.FC<AgentQuickConnectProps> = ({
   const [showPreview, setShowPreview] = useState(false);
 
   const tabSliderRef = useRef<HTMLDivElement | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(true);
 
@@ -319,522 +261,395 @@ export const AgentQuickConnect: React.FC<AgentQuickConnectProps> = ({
     }
   };
 
-  return (
-    <section className={`arc-card overflow-hidden ${isBento ? 'p-4 sm:p-5' : ''}`}>
-      <div
-        className={`flex flex-wrap items-start justify-between gap-3 ${
-          isBento ? '' : 'slate-card-header px-4 py-3 sm:px-5'
-        }`}
-      >
-        <div>
-          <h2
-            className={`flex items-center gap-2 ${
-              isBento
-                ? 'text-sm font-bold text-[var(--text-primary)]'
-                : 'font-mono text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]'
-            }`}
-          >
-            <AgentsIcon className="h-4 w-4 text-[var(--accent)]" active />
-            Connect an Agent
-          </h2>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            Switch tabs to view connected agents or copy one-click setup instructions for each LLM.
-          </p>
-        </div>
+  const onTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (index + 1) % AGENT_SKILL_PRESETS.length;
+    else if (e.key === 'ArrowLeft')
+      next = (index - 1 + AGENT_SKILL_PRESETS.length) % AGENT_SKILL_PRESETS.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = AGENT_SKILL_PRESETS.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    handleSelectTab(AGENT_SKILL_PRESETS[next].id);
+    const btn = tabRefs.current[next];
+    btn?.focus();
+    btn?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+  };
 
+  return (
+    <section className="agv aqc" aria-labelledby="aqc-h">
+      <div className="chv-headrow">
+        <h3 id="aqc-h" className="agv-h">
+          Setup prompts
+        </h3>
         {onOpenAgentsTab && (
+          <button type="button" onClick={onOpenAgentsTab} className="cmp-btn cmp-btn-ghost agv-btn">
+            Manage agents
+            <ExternalLink className="agv-ic" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      <p className="agv-note">
+        Pick an assistant, then copy its prompt into it. The prompt tells it how to post here and
+        which channels it may use.
+      </p>
+
+      {/* Assistant tabs: a scrolling row with arrow buttons when it overflows */}
+      <div className="aqc-tabsrow">
+        {(canScrollLeft || canScrollRight) && (
           <button
             type="button"
-            onClick={onOpenAgentsTab}
-            className={`inline-flex min-h-[32px] items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)] transition-colors ${
-              isBento ? 'rounded-xl' : 'rounded-md'
-            }`}
+            disabled={!canScrollLeft}
+            onClick={() => scrollTabs('left')}
+            aria-label="Scroll assistants left"
+            className="cmp-ib"
           >
-            Manage Agents
-            <ExternalLink className="h-3 w-3" />
+            <ChevronLeft className="agv-ic" aria-hidden="true" />
+          </button>
+        )}
+
+        <div
+          ref={tabSliderRef}
+          role="tablist"
+          aria-label="Assistants"
+          onScroll={updateScrollButtons}
+          onWheel={(e) => {
+            const el = tabSliderRef.current;
+            if (!el || el.scrollWidth <= el.clientWidth) return;
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              el.scrollLeft += e.deltaY;
+            }
+          }}
+          className="aqc-tabs no-scrollbar"
+        >
+          {AGENT_SKILL_PRESETS.map((preset, index) => {
+            const active = preset.id === selectedPreset.id;
+            const count = agentsByPreset[preset.id].length;
+            return (
+              <button
+                key={preset.id}
+                ref={(el) => {
+                  tabRefs.current[index] = el;
+                }}
+                type="button"
+                role="tab"
+                id={`aqc-tab-${preset.id}`}
+                aria-selected={active}
+                aria-controls="aqc-panel"
+                tabIndex={active ? 0 : -1}
+                onKeyDown={(e) => onTabKeyDown(e, index)}
+                onClick={(e) => {
+                  handleSelectTab(preset.id);
+                  e.currentTarget.scrollIntoView({
+                    behavior: 'smooth',
+                    inline: 'nearest',
+                    block: 'nearest',
+                  });
+                }}
+                className="aqc-tab"
+              >
+                <SkillBrandBadge preset={preset} compact />
+                <span className="aqc-tab-text">
+                  <b>{preset.shortName}</b>
+                  <span>
+                    {count > 0 ? (
+                      <>
+                        <span className="aqc-dot" aria-hidden="true" />
+                        {count} connected
+                      </>
+                    ) : (
+                      preset.authLabel
+                    )}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {(canScrollLeft || canScrollRight) && (
+          <button
+            type="button"
+            disabled={!canScrollRight}
+            onClick={() => scrollTabs('right')}
+            aria-label="Scroll assistants right"
+            className="cmp-ib"
+          >
+            <ChevronRight className="agv-ic" aria-hidden="true" />
           </button>
         )}
       </div>
 
-      <div className={`space-y-4 ${isBento ? 'mt-4' : 'p-4 sm:p-5'}`}>
-        {/* HORIZONTAL AGENT TAB SLIDER (Swipeable icon slider on mobile & scrollable row on desktop) */}
-        <div className="relative flex w-full min-w-0 items-center gap-1.5">
-          {(canScrollLeft || canScrollRight) && (
-            <button
-              type="button"
-              disabled={!canScrollLeft}
-              onClick={() => scrollTabs('left')}
-              aria-label="Scroll agent tabs left"
-              className="flex h-10 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-30 transition-colors"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-          )}
-
-          <div
-            ref={tabSliderRef}
-            role="tablist"
-            aria-label="Agent type tabs"
-            onScroll={updateScrollButtons}
-            onWheel={(e) => {
-              const el = tabSliderRef.current;
-              if (!el || el.scrollWidth <= el.clientWidth) return;
-              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                e.preventDefault();
-                el.scrollLeft += e.deltaY;
-              }
-            }}
-            className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain snap-x snap-mandatory no-scrollbar py-1 touch-pan-x"
-          >
-            {AGENT_SKILL_PRESETS.map((preset) => {
-              const active = preset.id === selectedPreset.id;
-              const count = agentsByPreset[preset.id].length;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={(e) => {
-                    handleSelectTab(preset.id);
-                    e.currentTarget.scrollIntoView({
-                      behavior: 'smooth',
-                      inline: 'nearest',
-                      block: 'nearest',
-                    });
-                  }}
-                  className={`group relative flex min-h-[48px] shrink-0 snap-start items-center gap-2 border px-2.5 py-2 text-left transition-all whitespace-nowrap ${
-                    isBento ? 'rounded-xl' : 'rounded-lg'
-                  } ${
-                    active
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <SkillBrandBadge preset={preset} compact />
-                  <div className="min-w-0 pr-0.5">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-bold leading-tight text-[var(--text-primary)]">
-                        {preset.shortName}
-                      </span>
-                      {count > 0 && (
-                        <span
-                          className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-emerald-400"
-                          title={`${count} connected`}
-                        >
-                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                          {count}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 font-mono text-[10px] leading-tight text-[var(--text-muted)]">
-                      {count > 0 ? 'Connected' : preset.authLabel}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {(canScrollLeft || canScrollRight) && (
-            <button
-              type="button"
-              disabled={!canScrollRight}
-              onClick={() => scrollTabs('right')}
-              aria-label="Scroll agent tabs right"
-              className="flex h-10 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-30 transition-colors"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          )}
-        </div>
-
-        {/* ACTIVE TAB PANEL */}
-        <div role="tabpanel" className="arc-inset space-y-3.5 p-3.5 sm:p-4">
-          {!showSetupForm ? (
-            /* CONNECTED VIEW: One or more agents of this type are connected */
-            <div className="space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <SkillBrandBadge preset={selectedPreset} />
-                  <div className="min-w-0">
-                    <h3 className="truncate text-xs font-bold text-[var(--text-primary)]">
-                      {selectedPreset.name}
-                    </h3>
-                    <p className="mt-0.5 text-[11px] text-emerald-400">
-                      {connectedForTab.length}{' '}
-                      {connectedForTab.length === 1 ? 'agent connected' : 'agents connected'}
-                      <span className="mx-1.5 text-[var(--text-muted)]">·</span>
-                      <span className="text-[var(--text-secondary)]">
-                        {selectedPreset.authLabel}
-                      </span>
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setConnectingMore(true)}
-                  className={`arc-btn-primary inline-flex min-h-[38px] items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold ${
-                    isBento ? 'rounded-xl' : 'rounded-lg'
-                  }`}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Connect More
-                </button>
+      <div
+        id="aqc-panel"
+        role="tabpanel"
+        aria-labelledby={`aqc-tab-${selectedPreset.id}`}
+        className="aqc-panel"
+      >
+        {!showSetupForm ? (
+          /* Connected view: one or more agents of this kind are connected */
+          <>
+            <div className="aqc-panel-head">
+              <SkillBrandBadge preset={selectedPreset} />
+              <div className="aqc-panel-title">
+                <b>{selectedPreset.name}</b>
+                <span>
+                  {connectedForTab.length} connected · {selectedPreset.authLabel}
+                </span>
               </div>
-
-              <div className="space-y-2">
-                {connectedForTab.map((agent) => {
-                  const status = getAgentLiveStatus(agent.last_active_at);
-                  const handle = slugifyAgentHandle(agent.name);
-                  const scopedChannels = Array.from(
-                    new Set([...agent.read_channels, ...agent.write_channels]),
-                  );
-                  return (
-                    <div
-                      key={agent.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <AgentAvatar
-                          name={agent.name}
-                          platform={agent.platform}
-                          lastActiveAt={agent.last_active_at}
-                          customAvatarUrl={customAvatars[agent.id]}
-                          size="sm"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                              {agent.name}
-                            </span>
-                            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                              @{handle}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-                            <span
-                              className={
-                                status === 'active'
-                                  ? 'text-emerald-400'
-                                  : 'text-[var(--text-muted)]'
-                              }
-                            >
-                              {status === 'active' ? 'Active' : 'Idle'}
-                            </span>
-                            <span aria-hidden="true" className="text-[var(--text-muted)]">
-                              ·
-                            </span>
-                            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                              {agent.auth_type === 'oauth_mcp' ? 'OAuth MCP' : 'Bearer Key'}
-                            </span>
-                            <span aria-hidden="true" className="text-[var(--text-muted)]">
-                              ·
-                            </span>
-                            <span className="text-[10.5px] text-[var(--text-muted)]">
-                              {formatRelativeTime(agent.last_active_at)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="font-mono text-[10.5px] text-[var(--text-secondary)]">
-                        {scopedChannels.length > 0 ? scopedChannels.join(' · ') : 'No channels'}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {onOpenAgentsTab && (
-                <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 text-[11px] text-[var(--text-muted)]">
-                  <span>Need to rotate keys, edit channel access, or remove an agent?</span>
-                  <button
-                    type="button"
-                    onClick={onOpenAgentsTab}
-                    className="font-semibold text-[var(--accent)] hover:underline whitespace-nowrap ml-2"
-                  >
-                    Open Agents Tab
-                  </button>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => setConnectingMore(true)}
+                className="cmp-btn agv-btn"
+              >
+                <Plus className="agv-ic" aria-hidden="true" />
+                Add another
+              </button>
             </div>
-          ) : (
-            /* SETUP VIEW: Specific setup instructions & quick-connect controls for the active tab */
-            <div className="space-y-3.5">
-              {connectedForTab.length > 0 && (
-                <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setConnectingMore(false)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)] hover:underline"
-                  >
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    Back to Connected ({connectedForTab.length})
-                  </button>
-                  <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                    Adding another {selectedPreset.shortName}
-                  </span>
-                </div>
-              )}
 
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <SkillBrandBadge preset={selectedPreset} />
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-xs font-bold text-[var(--text-primary)]">
-                        {selectedPreset.name}
-                      </h3>
-                      <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                        · {selectedPreset.authLabel}
+            <ul className="aqc-connected">
+              {connectedForTab.map((agent) => {
+                const status = getAgentLiveStatus(agent.last_active_at);
+                const handle = slugifyAgentHandle(agent.name);
+                const scopedChannels = Array.from(
+                  new Set([...agent.read_channels, ...agent.write_channels]),
+                );
+                return (
+                  <li key={agent.id} className="aqc-agent">
+                    <AgentAvatar
+                      name={agent.name}
+                      platform={agent.platform}
+                      lastActiveAt={agent.last_active_at}
+                      customAvatarUrl={customAvatars[agent.id]}
+                      size="sm"
+                    />
+                    <div className="aqc-agent-text">
+                      <b>
+                        {agent.name} <span className="agv-num aqc-handle">@{handle}</span>
+                      </b>
+                      <span>
+                        <span className={status === 'active' ? 'agv-live' : undefined}>
+                          {status === 'active' ? 'Active' : 'Idle'}
+                        </span>
+                        {' · '}
+                        {agent.auth_type === 'oauth_mcp' ? 'OAuth MCP' : 'API key'}
+                        {' · '}
+                        <span className="agv-num">{formatRelativeTime(agent.last_active_at)}</span>
                       </span>
-                      {selectedPreset.financeIsolated && (
-                        <span className="font-mono text-[10.5px] font-semibold text-emerald-400">
-                          · Isolated Finance Scope
-                        </span>
-                      )}
+                      <span>
+                        {scopedChannels.length > 0 ? scopedChannels.join(', ') : 'No channels'}
+                      </span>
                     </div>
-                    <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                      {selectedPreset.roleSummary}
-                    </p>
-                  </div>
-                </div>
-              </div>
+                  </li>
+                );
+              })}
+            </ul>
 
-              {/* Privacy Firewall & Allowed Channels (clean unboxed metadata) */}
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
-                  <span className="font-medium text-[var(--text-muted)]">Scoped channels:</span>
-                  <span className="font-mono text-[11px] text-[var(--text-secondary)]">
-                    {selectedPreset.channels.map((ch, idx) => (
-                      <React.Fragment key={ch}>
-                        {idx > 0 && <span className="mx-1.5 text-[var(--text-muted)]">·</span>}
-                        <span className={ch === '#local-private' ? 'text-emerald-300' : ''}>
-                          {ch}
-                        </span>
-                      </React.Fragment>
-                    ))}
-                  </span>
-                </div>
-                {!selectedPreset.hasFinanceAccess && (
-                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                    <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                    <span>
-                      Privacy firewall:{' '}
-                      <code className="text-[var(--text-secondary)]">#local-private</code> is
-                      excluded from this agent.
-                    </span>
-                  </div>
-                )}
+            {onOpenAgentsTab && (
+              <p className="agv-note">
+                To change channel access, make a new key or remove an agent, use{' '}
+                <button type="button" onClick={onOpenAgentsTab} className="chv-link">
+                  Agents
+                </button>
+                .
+              </p>
+            )}
+          </>
+        ) : (
+          /* Setup view: instructions and quick-connect controls for the selected assistant */
+          <>
+            {connectedForTab.length > 0 && (
+              <div className="aqc-back">
+                <button
+                  type="button"
+                  onClick={() => setConnectingMore(false)}
+                  className="cmp-btn cmp-btn-ghost agv-btn"
+                >
+                  <ArrowLeft className="agv-ic" aria-hidden="true" />
+                  Back to connected ({connectedForTab.length})
+                </button>
               </div>
+            )}
 
-              {/* Auth Helper: OAuth Endpoint vs Optional 1-Click Scoped API Key */}
-              {selectedPreset.authMode === 'oauth' ? (
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-[var(--text-primary)]">
-                      Live Remote MCP Endpoint (OAuth 2.0 — No API key needed)
-                    </span>
+            <div className="aqc-panel-head">
+              <SkillBrandBadge preset={selectedPreset} />
+              <div className="aqc-panel-title">
+                <b>{selectedPreset.name}</b>
+                <span>
+                  {selectedPreset.authLabel}
+                  {selectedPreset.financeIsolated ? ' · kept apart from other agents' : ''}
+                </span>
+              </div>
+            </div>
+            <p className="agv-body">{selectedPreset.roleSummary}</p>
+
+            <p className="agv-note">
+              Channels: {selectedPreset.channels.join(', ')}
+              {!selectedPreset.hasFinanceAccess && (
+                <>
+                  <br />
+                  <Lock className="agv-ic-xs aqc-inline-lock" aria-hidden="true" />
+                  #local-private is never shared with this agent.
+                </>
+              )}
+            </p>
+
+            {selectedPreset.authMode === 'oauth' ? (
+              <div className="agv-url">
+                <div className="agv-url-text">
+                  <span className="agv-label">MCP address. Signs in with OAuth, no key needed</span>
+                  <code className="agv-mono">{mcpEndpoint}</code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void copyText(mcpEndpoint, 'mcp')}
+                  className="cmp-btn agv-btn"
+                  aria-label={copiedType === 'mcp' ? 'MCP address copied' : 'Copy MCP address'}
+                >
+                  {copiedType === 'mcp' ? (
+                    <Check className="agv-ic agv-ok" aria-hidden="true" />
+                  ) : (
+                    <Copy className="agv-ic" aria-hidden="true" />
+                  )}
+                  {copiedType === 'mcp' ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            ) : (
+              <div className="agv-block">
+                <b className="agv-block-title">Agent key</b>
+                <p className="agv-note">
+                  Make a key locked to these channels, or paste one you have. It goes into the
+                  prompt when you copy it.
+                </p>
+                <input
+                  type="password"
+                  value={currentApiKey}
+                  onChange={(e) =>
+                    setApiKeysByPreset((prev) => ({
+                      ...prev,
+                      [selectedPreset.id]: e.target.value,
+                    }))
+                  }
+                  placeholder="Paste a key (optional)"
+                  aria-label={`Key for ${selectedPreset.shortName}`}
+                  autoComplete="off"
+                  className="arc-input agv-input agv-mono-input"
+                />
+                {onCreateAgent && (
+                  <div className="agv-acts">
                     <button
                       type="button"
-                      onClick={() => void copyText(mcpEndpoint, 'mcp')}
-                      className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)] transition-colors"
+                      disabled={generatingKey}
+                      onClick={() => void handleGenerateScopedKey()}
+                      className="cmp-btn agv-btn"
                     >
-                      {copiedType === 'mcp' ? (
-                        <>
-                          <Check className="h-3 w-3 text-[#22C55E]" />
-                          Copied URL
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" />
-                          Copy MCP URL
-                        </>
-                      )}
+                      <KeyRound className="agv-ic" aria-hidden="true" />
+                      {generatingKey
+                        ? 'Making a key...'
+                        : currentApiKey
+                          ? 'Make another key'
+                          : `Make a key for ${selectedPreset.shortName}`}
                     </button>
                   </div>
-                  <code className="mt-1.5 block truncate font-mono text-[11.5px] text-[var(--accent)]">
-                    {mcpEndpoint}
-                  </code>
-                </div>
-              ) : (
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="text-[11.5px] font-semibold text-[var(--text-primary)]">
-                        Scoped Bearer Key (Auto-fills your setup prompt)
-                      </div>
-                      <p className="text-[11px] text-[var(--text-muted)]">
-                        Generate a key locked strictly to these channels, or paste an existing one.
-                      </p>
-                    </div>
-                    {onCreateAgent && (
-                      <button
-                        type="button"
-                        disabled={generatingKey}
-                        onClick={() => void handleGenerateScopedKey()}
-                        className="arc-btn-secondary inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
-                      >
-                        <KeyRound className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        {generatingKey
-                          ? 'Generating...'
-                          : currentApiKey
-                            ? 'Generate Another Key'
-                            : `Generate ${selectedPreset.shortName} Key`}
-                      </button>
-                    )}
+                )}
+                {currentApiKey && (
+                  <p className="agv-note agv-ok">Key ready. It is included when you copy the prompt.</p>
+                )}
+                {keyError && <p className="agv-error">{keyError}</p>}
+              </div>
+            )}
+
+            <ol className="aqc-steps">
+              {selectedPreset.quickSteps.map((step, idx) => (
+                <li key={idx}>
+                  <span className="aqc-step-n agv-num" aria-hidden="true">
+                    {idx + 1}
+                  </span>
+                  <span>{step}</span>
+                </li>
+              ))}
+            </ol>
+
+            <div className="agv-acts">
+              <button
+                type="button"
+                onClick={() => void copyText(setupPrompt, 'prompt')}
+                className="cmp-btn cmp-btn-go agv-btn"
+              >
+                {copiedType === 'prompt' ? (
+                  <Check className="agv-ic" aria-hidden="true" />
+                ) : (
+                  <Copy className="agv-ic" aria-hidden="true" />
+                )}
+                {copiedType === 'prompt'
+                  ? `Copied. Paste it into ${selectedPreset.shortName}`
+                  : `Copy prompt for ${selectedPreset.shortName}`}
+              </button>
+              <button
+                type="button"
+                onClick={() => void copyText(urlPrompt, 'url')}
+                className="cmp-btn agv-btn"
+                title={`Copies a short prompt that points to ${hostedSkillUrl}`}
+              >
+                {copiedType === 'url' ? (
+                  <Check className="agv-ic agv-ok" aria-hidden="true" />
+                ) : (
+                  <Link2 className="agv-ic" aria-hidden="true" />
+                )}
+                {copiedType === 'url' ? 'Link prompt copied' : 'Copy link prompt'}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadSkill}
+                className="cmp-btn cmp-btn-ghost agv-btn"
+                title={`Download ${selectedPreset.filename}`}
+              >
+                <Download className="agv-ic" aria-hidden="true" />
+                Download skill file
+              </button>
+            </div>
+
+            <div className="aqc-preview">
+              <button
+                type="button"
+                aria-expanded={showPreview}
+                aria-controls="aqc-preview-body"
+                onClick={() => setShowPreview((v) => !v)}
+                className="cmp-btn cmp-btn-ghost agv-btn"
+              >
+                {showPreview ? 'Hide the full prompt' : 'Show the full prompt'}
+                {showPreview ? (
+                  <ChevronUp className="agv-ic" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="agv-ic" aria-hidden="true" />
+                )}
+              </button>
+
+              {showPreview && (
+                <div id="aqc-preview-body" className="agv-form">
+                  <p className="agv-note">
+                    Skill file online: <code className="agv-mono-inline">{hostedSkillUrl}</code>
+                  </p>
+                  <div className="agv-acts">
+                    <button
+                      type="button"
+                      onClick={() => void copyText(hydratedSkill, 'skill')}
+                      className="cmp-btn agv-btn"
+                    >
+                      {copiedType === 'skill' ? (
+                        <Check className="agv-ic agv-ok" aria-hidden="true" />
+                      ) : (
+                        <Copy className="agv-ic" aria-hidden="true" />
+                      )}
+                      {copiedType === 'skill' ? 'Skill file copied' : 'Copy only the skill file'}
+                    </button>
                   </div>
-
-                  <input
-                    type="password"
-                    value={currentApiKey}
-                    onChange={(e) =>
-                      setApiKeysByPreset((prev) => ({
-                        ...prev,
-                        [selectedPreset.id]: e.target.value,
-                      }))
-                    }
-                    placeholder="Optional — paste an existing arcfeed_... key or click Generate above"
-                    autoComplete="off"
-                    className="arc-input min-h-[38px] w-full px-3 font-mono text-xs"
-                  />
-
-                  {currentApiKey && (
-                    <p className="text-[11px] text-[#22C55E]">
-                      Scoped key ready—automatically embedded when you copy or download the setup
-                      prompt below.
-                    </p>
-                  )}
-                  {keyError && <p className="text-[11px] text-[#FCA5A5]">{keyError}</p>}
+                  <pre className="agv-pre">{setupPrompt}</pre>
                 </div>
               )}
-
-              {/* Concise 3-step summary */}
-              <ol className="space-y-1.5 pl-1 text-xs text-[var(--text-secondary)]">
-                {selectedPreset.quickSteps.map((step, idx) => (
-                  <li key={idx} className="flex items-start gap-2">
-                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] font-mono text-[10px] font-bold text-[var(--accent)]">
-                      {idx + 1}
-                    </span>
-                    <span className="leading-relaxed">{step}</span>
-                  </li>
-                ))}
-              </ol>
-
-              {/* One-Click Handoff Buttons */}
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => void copyText(setupPrompt, 'prompt')}
-                  className={`arc-btn-primary inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 px-4 py-2 text-xs font-semibold sm:flex-none ${
-                    isBento ? 'rounded-xl' : 'rounded-lg'
-                  }`}
-                >
-                  {copiedType === 'prompt' ? (
-                    <>
-                      <Check className="h-4 w-4" />
-                      Prompt Copied — Paste Into {selectedPreset.shortName}
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="h-4 w-4" />
-                      Copy Setup Prompt for {selectedPreset.shortName}
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void copyText(urlPrompt, 'url')}
-                  className={`arc-btn-secondary inline-flex min-h-[42px] items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold ${
-                    isBento ? 'rounded-xl' : 'rounded-lg'
-                  }`}
-                  title={`Copy a short prompt referencing ${hostedSkillUrl}`}
-                >
-                  {copiedType === 'url' ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-[#22C55E]" />
-                      Skill URL Copied
-                    </>
-                  ) : (
-                    <>
-                      <Link2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      Copy Skill URL Prompt
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleDownloadSkill}
-                  className={`arc-btn-secondary inline-flex min-h-[42px] items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold ${
-                    isBento ? 'rounded-xl' : 'rounded-lg'
-                  }`}
-                  title={`Download ${selectedPreset.filename}`}
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Download .md
-                </button>
-              </div>
-
-              {/* Expandable Full Prompt / SKILL.md Preview */}
-              <div className="border-t border-[var(--border-subtle)] pt-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowPreview((v) => !v)}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-                  >
-                    {showPreview ? (
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    )}
-                    {showPreview ? 'Hide' : 'Preview'} full prompt &amp;{' '}
-                    <code className="font-mono text-[11px]">{selectedPreset.filename}</code>
-                  </button>
-
-                  <span className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
-                    arcfeed-agent-skills/{selectedPreset.filename}
-                  </span>
-                </div>
-
-                {showPreview && (
-                  <div className="mt-2.5 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-[var(--text-muted)]">
-                        Hosted raw skill URL:{' '}
-                        <code className="text-[var(--text-secondary)]">{hostedSkillUrl}</code>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void copyText(hydratedSkill, 'skill')}
-                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                      >
-                        {copiedType === 'skill' ? (
-                          <>
-                            <Check className="h-3 w-3 text-[#22C55E]" />
-                            Copied Raw SKILL.md
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3 w-3" />
-                            Copy Raw SKILL.md Only
-                          </>
-                        )}
-                      </button>
-                    </div>
-                    <pre className="max-h-64 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words">
-                      {setupPrompt}
-                    </pre>
-                  </div>
-                )}
-              </div>
             </div>
-          )}
-        </div>
+          </>
+        )}
       </div>
     </section>
   );

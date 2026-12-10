@@ -29,8 +29,8 @@ export const ArcFeedWordmark: React.FC<ArcFeedWordmarkProps> = ({
           alt=""
           className="h-[22px] w-auto object-contain shrink-0"
         />
-        <span className="ml-1.5 translate-y-[2px] text-[16px] font-bold tracking-[-0.03em] text-[var(--text-primary)] leading-none">
-          Feed
+        <span className="ml-1.5 translate-y-[2px] text-[17px] font-[850] tracking-[-0.02em] text-[var(--text-primary)] leading-none">
+          ArcFeed
         </span>
       </span>
     );
@@ -58,9 +58,9 @@ export const ArcFeedWordmark: React.FC<ArcFeedWordmarkProps> = ({
           className={`${iconHeight} w-auto object-contain shrink-0`}
         />
         <span
-          className={`${textSize} ${feedOffset} font-bold tracking-[-0.03em] text-[var(--text-primary)] leading-none`}
+          className={`${textSize} ${feedOffset} font-[850] tracking-[-0.02em] text-[var(--text-primary)] leading-none`}
         >
-          Feed
+          ArcFeed
         </span>
       </span>
     );

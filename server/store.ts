@@ -67,6 +67,8 @@ export interface UserNamespace {
   directChatMessages: Record<string, DirectChatMessageRecord>;
   issueReports: Record<string, IssueReportRecord>;
   pending: PendingMutation[];
+  /** reportId -> mirrored GitHub issue. Optional: older store files lack it. */
+  githubIssues?: Record<string, { number: number; url: string }>;
 }
 
 interface PersistedState {
@@ -584,6 +586,16 @@ class ArcFeedServerStore {
     ns.pending.push(mutation);
     this.schedulePersist();
     this.emitter.emit(`user:${report.user_id}`, mutation);
+  }
+
+  getGithubIssue(userId: string, reportId: string): { number: number; url: string } | null {
+    return this.ensureUser(userId).githubIssues?.[reportId] ?? null;
+  }
+
+  setGithubIssue(userId: string, reportId: string, ref: { number: number; url: string }): void {
+    const ns = this.ensureUser(userId);
+    ns.githubIssues = { ...(ns.githubIssues ?? {}), [reportId]: ref };
+    this.schedulePersist();
   }
 
   getPendingMutations(userId: string): PendingMutation[] {

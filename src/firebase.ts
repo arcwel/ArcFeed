@@ -1,6 +1,8 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  connectAuthEmulator,
   getAuth,
+  signInWithCredential,
   getRedirectResult,
   GoogleAuthProvider,
   signInWithPopup,
@@ -10,6 +12,7 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  connectFirestoreEmulator,
   doc,
   getDocFromServer,
   getFirestore,
@@ -39,6 +42,8 @@ export interface RuntimeAppConfig {
     anthropicAvailable: boolean;
     serverLocalAiAvailable: boolean;
   };
+  /** Present only on local dev servers started against the Firebase emulator suite. */
+  emulators?: { auth: string; firestore: string };
 }
 
 export let db: Firestore;
@@ -68,6 +73,7 @@ function readCachedRuntimeConfig(): RuntimeAppConfig | null {
       ownerRestrictionEnabled: Boolean(parsed.ownerRestrictionEnabled),
       geminiVoiceAvailable: Boolean(parsed.geminiVoiceAvailable),
       directChatCapabilities: parsed.directChatCapabilities,
+      emulators: parsed.emulators,
     };
   } catch {
     return null;
@@ -115,6 +121,15 @@ function initializeSdkFromConfig(runtimeConfig: RuntimeAppConfig): void {
   }
 
   auth = getAuth(app);
+  if (runtimeConfig.emulators) {
+    const [host, port] = runtimeConfig.emulators.firestore.split(':');
+    try {
+      connectFirestoreEmulator(db, host, Number(port));
+      connectAuthEmulator(auth, runtimeConfig.emulators.auth, { disableWarnings: true });
+    } catch {
+      // Already connected on a hot reload
+    }
+  }
   googleProvider = new GoogleAuthProvider();
   googleProvider.setCustomParameters({ prompt: 'select_account' });
   // Complete any pending redirect sign-in (e.g. from iOS PWA standalone mode)
@@ -146,6 +161,7 @@ async function fetchRemoteRuntimeConfig(): Promise<RuntimeAppConfig> {
     ownerRestrictionEnabled: Boolean(data.ownerRestrictionEnabled),
     geminiVoiceAvailable: Boolean(data.geminiVoiceAvailable),
     directChatCapabilities: data.directChatCapabilities,
+    emulators: data.emulators,
   };
 }
 
@@ -317,7 +333,21 @@ export function formatGoogleSignInError(err: unknown): string {
   return err instanceof Error ? err.message : 'Unable to sign in with Google.';
 }
 
+/** Fixed test identity for the local auth emulator. Never used against a real project. */
+const EMULATOR_TEST_USER = {
+  sub: 'arcfeed-emulator-owner',
+  email: 'owner@arcfeed.test',
+  email_verified: true,
+  name: 'Emulator Owner',
+};
+
 export async function signInWithGoogle() {
+  if (cachedRuntimeConfig?.emulators) {
+    return signInWithCredential(
+      auth,
+      GoogleAuthProvider.credential(JSON.stringify(EMULATOR_TEST_USER)),
+    );
+  }
   const isInIframe =
     typeof window !== 'undefined' &&
     (() => {

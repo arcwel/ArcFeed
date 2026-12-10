@@ -34,7 +34,7 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
       blocks.push(
         <pre
           key={`code-${i}`}
-          className="my-2 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-3 font-mono text-xs text-[var(--text-primary)]"
+          className="my-2 overflow-x-auto rounded-[var(--control-radius)] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-3 font-mono text-[13px] text-[var(--text-primary)]"
         >
           <code>{codeLines.join('\n')}</code>
         </pre>,
@@ -76,10 +76,10 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
       blocks.push(
         <ul
           key={`ul-${i}`}
-          className="my-1.5 list-disc space-y-1 pl-4 marker:text-[var(--accent)]"
+          className="my-1.5 list-disc space-y-1 pl-4 marker:text-[var(--accent-text)]"
         >
           {items.map((item, idx) => (
-            <li key={idx} className="text-[14px] leading-relaxed text-[#CBD5E1]">
+            <li key={idx} className="text-[14px] leading-relaxed text-[var(--text-primary)]">
               {renderInline(item, `li-${i}-${idx}`)}
             </li>
           ))}
@@ -98,10 +98,10 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
       blocks.push(
         <ol
           key={`ol-${i}`}
-          className="my-1.5 list-decimal space-y-1 pl-5 marker:text-[var(--text-muted)]"
+          className="my-1.5 list-decimal space-y-1 pl-5 marker:text-[var(--text-secondary)]"
         >
           {items.map((item, idx) => (
-            <li key={idx} className="text-[14px] leading-relaxed text-[#CBD5E1]">
+            <li key={idx} className="text-[14px] leading-relaxed text-[var(--text-primary)]">
               {renderInline(item, `oli-${i}-${idx}`)}
             </li>
           ))}
@@ -126,7 +126,7 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
     blocks.push(
       <p
         key={`p-${i}`}
-        className="my-1.5 text-[14px] leading-[1.6] text-[#CBD5E1] break-words first:mt-0 last:mb-0"
+        className="my-1.5 text-[14px] leading-[1.6] text-[var(--text-primary)] break-words first:mt-0 last:mb-0"
       >
         {renderInline(paraLines.join(' '), `p-${i}`)}
       </p>,
@@ -177,7 +177,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       nodes.push(
         <code
           key={key}
-          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--text-primary)]"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-1.5 py-0.5 font-mono text-[13px] text-[var(--text-primary)]"
         >
           {match[6]}
         </code>,
@@ -190,7 +190,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       );
     } else if (match[9] && match[10]) {
       nodes.push(
-        <em key={key} className="italic text-[#E2E8F0]">
+        <em key={key} className="italic text-[var(--text-ink)]">
           {match[10]}
         </em>,
       );
@@ -202,7 +202,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       nodes.push(
         <span
           key={key}
-          className="rounded px-1 py-0.5 font-mono text-[12.5px] font-medium text-[var(--accent)] bg-[var(--accent-soft)]"
+          className="font-semibold text-[var(--accent-text)]"
         >
           {handle}
         </span>,
@@ -237,10 +237,10 @@ export const DomainLinkPill: React.FC<{ url: string; label?: string | null }> = 
       target="_blank"
       rel="noopener noreferrer"
       title={url}
-      className="mx-0.5 inline-flex max-w-[230px] items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-2 py-0.5 align-middle font-mono text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] transition-colors whitespace-nowrap"
+      className="mx-0.5 inline-flex max-w-[230px] items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-2 py-0.5 align-middle font-mono text-[13px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] transition-colors whitespace-nowrap"
     >
       <span className="truncate">{display}</span>
-      <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+      <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
     </a>
   );
 };

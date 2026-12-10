@@ -39,19 +39,19 @@ export class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="flex min-h-screen items-center justify-center bg-[#0A0A0A] p-6 text-[#F5F5F5]">
-          <div className="w-full max-w-md rounded-xl border border-[#356CF6] bg-[#141414] p-6">
-            <div className="flex items-center gap-2.5 text-[#F5F5F5]">
-              <AlertTriangle className="h-5 w-5 text-[#EF4444] shrink-0" />
+        <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] p-6 text-[var(--text-primary)]">
+          <div className="w-full max-w-md rounded-[var(--card-radius)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-6">
+            <div className="flex items-center gap-2.5 text-[var(--text-primary)]">
+              <AlertTriangle className="h-5 w-5 shrink-0 text-[var(--danger)]" />
               <h1 className="text-base font-semibold">Something went wrong</h1>
             </div>
-            <p className="mt-3 text-sm leading-relaxed text-[#A3A3A3] break-words">
+            <p className="mt-3 text-[14px] leading-relaxed text-[var(--text-secondary)] break-words">
               {this.state.errorMessage}
             </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="mt-5 inline-flex items-center gap-2 rounded-lg bg-[#356CF6] px-4 py-2 text-sm font-medium text-white hover:bg-[#2958D8] transition-colors"
+              className="arc-btn-primary mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-[var(--control-radius)] px-4 text-[14px] font-medium"
             >
               <RotateCcw className="h-4 w-4" />
               Reload ArcFeed

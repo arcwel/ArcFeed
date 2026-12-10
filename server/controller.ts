@@ -1,3 +1,4 @@
+import { mentionsFinancePrivate } from './githubIssues.ts';
 import crypto from 'node:crypto';
 import {
   FINANCE_PRIVATE_CHANNEL,
@@ -968,7 +969,7 @@ export function searchMemory(
 // Blocks #finance-private content and automatically scrubs secrets & PII.
 // ============================================================================
 
-const ALLOWED_ISSUE_CATEGORIES: IssueReportCategory[] = ['bug', 'feature', 'api_error'];
+const ALLOWED_ISSUE_CATEGORIES: IssueReportCategory[] = ['bug', 'feature', 'general', 'api_error', 'contribute'];
 const ALLOWED_ISSUE_SEVERITIES: IssueReportSeverity[] = ['low', 'medium', 'high'];
 
 export function reportFeedbackOrIssue(
@@ -985,7 +986,7 @@ export function reportFeedbackOrIssue(
 ) {
   const categoryRaw = typeof params.category === 'string' ? params.category.trim().toLowerCase() : 'bug';
   if (!ALLOWED_ISSUE_CATEGORIES.includes(categoryRaw as IssueReportCategory)) {
-    throw new ApiError(400, 'category must be one of: bug, feature, api_error.');
+    throw new ApiError(400, 'category must be one of: bug, feature, general, api_error, contribute.');
   }
   const category = categoryRaw as IssueReportCategory;
 
@@ -1023,8 +1024,8 @@ export function reportFeedbackOrIssue(
   }
 
   // Strictly block anything referencing #finance-private from entering issue reports
-  const combinedCheck = `${rawTitle}\n${rawDescription}\n${rawEndpoint ?? ''}\n${rawRepro}`.toLowerCase();
-  if (combinedCheck.includes(FINANCE_PRIVATE_CHANNEL)) {
+  const combinedCheck = `${rawTitle}\n${rawDescription}\n${rawEndpoint ?? ''}\n${rawRepro}`;
+  if (combinedCheck.toLowerCase().includes(FINANCE_PRIVATE_CHANNEL) || mentionsFinancePrivate(combinedCheck)) {
     throw new ApiError(
       403,
       'Issue reports must never include content or references from #finance-private. Sanitize the report to purely technical details and retry.',
@@ -1208,8 +1209,8 @@ export const MCP_TOOLS = [
       properties: {
         category: {
           type: 'string',
-          enum: ['bug', 'feature', 'api_error'],
-          description: 'Issue type: bug, feature, or api_error.',
+          enum: ['bug', 'feature', 'general', 'api_error', 'contribute'],
+          description: 'Issue type: bug, feature, general, api_error, or contribute. Reports become public GitHub issues, so keep them technical.',
         },
         severity: {
           type: 'string',

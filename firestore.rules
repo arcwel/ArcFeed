@@ -318,14 +318,15 @@ service cloud.firestore {
           'user_id', 'reporter_type', 'reporter_id', 'reporter_name',
           'category', 'severity', 'title', 'description',
           'endpoint_or_tool', 'http_status', 'repro_steps',
-          'status', 'sanitized', 'created_at'
+          'status', 'sanitized', 'created_at',
+          'github_issue_number', 'github_issue_url'
         ]) &&
         isValidId(data.user_id) &&
         data.user_id == request.auth.uid &&
         data.reporter_type in ['agent', 'user'] &&
         isValidId(data.reporter_id) &&
         data.reporter_name is string && data.reporter_name.size() >= 1 && data.reporter_name.size() <= 80 &&
-        data.category in ['bug', 'feature', 'api_error'] &&
+        data.category in ['bug', 'feature', 'general', 'api_error', 'contribute'] &&
         data.severity in ['low', 'medium', 'high'] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         data.description is string && data.description.size() >= 1 && data.description.size() <= 4000 &&
@@ -334,6 +335,10 @@ service cloud.firestore {
         data.repro_steps is string && data.repro_steps.size() <= 2000 &&
         data.status in ['open', 'resolved'] &&
         data.sanitized is bool &&
+        (!('github_issue_number' in data) || data.github_issue_number == null || (data.github_issue_number is int && data.github_issue_number > 0)) &&
+        (!('github_issue_url' in data) || data.github_issue_url == null ||
+          (data.github_issue_url is string && data.github_issue_url.size() <= 300 &&
+           data.github_issue_url.matches('^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+$'))) &&
         data.created_at is timestamp;
     }
 
@@ -609,7 +614,7 @@ service cloud.firestore {
         incoming().user_id == existing().user_id &&
         incoming().reporter_id == existing().reporter_id &&
         incoming().created_at == existing().created_at &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'github_issue_number', 'github_issue_url']);
       allow delete: if isVerifiedUser() && isValidId(reportId) && existing().user_id == request.auth.uid;
     }
   }
