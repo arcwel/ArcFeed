@@ -1,0 +1,6 @@
+# Files gcloud must not upload with `gcloud run deploy --source` (scripts/arcfeed-deploy).
+# Same rules as the Docker build context, plus git metadata.
+.gcloudignore
+.git
+.gitignore
+#!include:.dockerignore
