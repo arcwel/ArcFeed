@@ -9,12 +9,14 @@ FROM node:22-slim AS builder
 
 WORKDIR /app
 
-COPY package.json ./
-RUN npm install --no-audit --no-fund
+# The lockfile pins every version so builds are repeatable.
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 
 COPY index.html tsconfig.json vite.config.ts ./
 COPY public ./public
 COPY shared ./shared
+COPY arcfeed-agent-skills ./arcfeed-agent-skills
 COPY src ./src
 
 RUN npm run build
@@ -28,13 +30,14 @@ ENV NODE_ENV=production
 ENV PORT=8080
 ENV ARCFEED_DATA_DIR=/app/.arcfeed-data
 
-COPY package.json ./
-RUN npm install --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY server.ts ./
 COPY server ./server
 COPY shared ./shared
+COPY arcfeed-agent-skills ./arcfeed-agent-skills
 
 RUN mkdir -p /app/.arcfeed-data && chown -R node:node /app
 
