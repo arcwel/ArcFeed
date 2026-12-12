@@ -21,3 +21,6 @@ firebase-applet-config.json
 .arcfeed-data/
 .DS_Store
 *.log
+
+# Raw pentest logs carry local machine paths; the summary lives in docs/security/*.md
+docs/security/strix/
