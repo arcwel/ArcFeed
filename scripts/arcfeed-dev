@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# arcfeed-dev: run ArcFeed locally against the Firebase emulator suite (no real data, no real sign-in).
+#   scripts/arcfeed-dev            start emulators + dev server, print the URL, stay in the foreground
+#   scripts/arcfeed-dev --json     same, but print one JSON line with the URLs once the app answers
+# Ctrl-C stops both. Ports are registered in ~/.agents/ports.toml (project "arcfeed").
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+APP_PORT=41960
+JSON=0
+[[ "${1:-}" == "--json" ]] && JSON=1
+
+export FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:41963
+export FIRESTORE_EMULATOR_HOST=127.0.0.1:41961
+export FIREBASE_API_KEY=emulator-only-key
+export FIREBASE_AUTH_DOMAIN=demo-arcfeed.firebaseapp.com
+export FIREBASE_PROJECT_ID=demo-arcfeed
+export FIREBASE_APP_ID=1:000000000001:web:emulator
+# Keep provider keys from the parent shell out of local test runs
+unset ANTHROPIC_API_KEY GEMINI_API_KEY LOCAL_AI_ENDPOINT
+export HOST=127.0.0.1
+export JAVA_HOME="${ARCFEED_JAVA_HOME:-/opt/homebrew/opt/openjdk}"
+export PATH="$JAVA_HOME/bin:$PATH"
+export PORT=$APP_PORT
+
+npx --yes firebase-tools@latest emulators:start --only auth,firestore --project demo-arcfeed >.arcfeed-data/emulators.log 2>&1 &
+EMU=$!; APP=""
+stop() {
+  kill $EMU $APP 2>/dev/null || true
+  # npx leaves the emulator JVM and hub behind; stop whatever still listens on our ports
+  lsof -t -nP -iTCP:41960-41966 -sTCP:LISTEN 2>/dev/null | xargs kill 2>/dev/null || true
+}
+trap stop EXIT INT TERM
+
+for _ in $(seq 1 60); do
+  curl -sf "http://$FIRESTORE_EMULATOR_HOST/" >/dev/null 2>&1 && break
+  kill -0 $EMU 2>/dev/null || { echo "emulators failed to start, see .arcfeed-data/emulators.log" >&2; exit 1; }
+  sleep 1
+done
+
+npx tsx server.ts >.arcfeed-data/server.log 2>&1 &
+APP=$!
+for _ in $(seq 1 60); do
+  curl -sf "http://127.0.0.1:$APP_PORT/api/config" >/dev/null 2>&1 && break
+  kill -0 $APP 2>/dev/null || { echo "dev server failed to start, see .arcfeed-data/server.log" >&2; exit 1; }
+  sleep 1
+done
+
+if [[ $JSON == 1 ]]; then
+  printf '{"app":"http://127.0.0.1:%s","firestore":"%s","auth":"%s"}\n' "$APP_PORT" "$FIRESTORE_EMULATOR_HOST" "$FIREBASE_AUTH_EMULATOR_HOST"
+else
+  echo "ArcFeed (emulator) at http://127.0.0.1:$APP_PORT  logs: .arcfeed-data/"
+fi
+wait $APP

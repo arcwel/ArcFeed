@@ -78,9 +78,9 @@ export const UI_LAYOUT_OPTIONS: ReadonlyArray<{
 export function getStoredUiLayout(): UiLayout {
   if (typeof window === 'undefined') return 'bento_spatial';
   try {
-    const val = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
-    if (val === 'studio_slate' || val === 'bento_spatial') {
-      return val;
+    // One look since the AI Studio redesign: clear any saved Studio Slate choice.
+    if (window.localStorage.getItem(LAYOUT_STORAGE_KEY) === 'studio_slate') {
+      window.localStorage.setItem(LAYOUT_STORAGE_KEY, 'bento_spatial');
     }
   } catch {
     // Ignore storage errors
@@ -124,7 +124,7 @@ export function applyUiLayout(layout: UiLayout): void {
   }
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta) {
-    themeMeta.setAttribute('content', layout === 'studio_slate' ? '#0D1526' : '#07080A');
+    themeMeta.setAttribute('content', '#0B0B0D');
   }
 }
 

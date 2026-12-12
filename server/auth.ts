@@ -102,6 +102,23 @@ export function agentAuthMiddleware(req: Request, res: Response, next: NextFunct
  * Verifies a Firebase Auth ID token via Firebase Identity Toolkit `accounts:lookup`.
  * Works on both Starter Tier and User-Owned Firebase projects without IAM.
  */
+/**
+ * Local emulator runs only: tokens from the Auth emulator are checked against the emulator.
+ * Requires a demo-* project id, which Firebase reserves for emulator-only projects, so a
+ * stray FIREBASE_AUTH_EMULATOR_HOST can never switch a real deployment to unsigned tokens.
+ */
+export function isLocalEmulatorRun(env: Record<string, string | undefined> = process.env): boolean {
+  const host = env.FIREBASE_AUTH_EMULATOR_HOST?.trim();
+  const projectId = env.FIREBASE_PROJECT_ID?.trim() ?? '';
+  return Boolean(host && projectId.startsWith('demo-') && /^(127\.0\.0\.1|localhost):\d+$/.test(host));
+}
+
+function identityToolkitBase(): string {
+  return isLocalEmulatorRun()
+    ? `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST!.trim()}/identitytoolkit.googleapis.com`
+    : 'https://identitytoolkit.googleapis.com';
+}
+
 export async function verifyFirebaseIdToken(
   idToken: string,
 ): Promise<AuthenticatedFirebaseUser | null> {
@@ -116,7 +133,7 @@ export async function verifyFirebaseIdToken(
 
   try {
     const resp = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      `${identityToolkitBase()}/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

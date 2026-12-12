@@ -4,7 +4,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { agentAuthMiddleware, firebaseUserAuthMiddleware } from './server/auth.ts';
+import { agentAuthMiddleware, firebaseUserAuthMiddleware, isLocalEmulatorRun } from './server/auth.ts';
+import {
+  createGithubIssue,
+  createIssueRateLimiter,
+  createInFlightGuard,
+  agentAutoFileBlock,
+  isGithubReporterAllowed,
+  parseMirrorRequest,
+  readGithubIssuesConfig,
+  setGithubIssueState,
+} from './server/githubIssues.ts';
 import {
   addComment,
   ApiError,
@@ -45,6 +55,8 @@ import type { AgentPlatform, DirectChatMessageRecord, DirectChatRecord } from '.
 
 const IS_PROD = process.env.NODE_ENV === 'production';
 const PORT = Number(process.env.PORT) || (IS_PROD ? 8080 : 3000);
+
+class RateLimitedError extends Error {}
 
 function oauthDiscoveryCors(_req: Request, res: Response, next: NextFunction): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -87,6 +99,14 @@ async function startServer() {
       ownerRestrictionEnabled: Boolean(getAllowedOwnerEmail()),
       geminiVoiceAvailable: isGeminiLiveConfigured(),
       directChatCapabilities: getDirectChatCapabilities(),
+      ...(isLocalEmulatorRun() && process.env.FIRESTORE_EMULATOR_HOST
+        ? {
+            emulators: {
+              auth: `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}`,
+              firestore: process.env.FIRESTORE_EMULATOR_HOST,
+            },
+          }
+        : {}),
     });
   });
 
@@ -453,6 +473,104 @@ async function startServer() {
     },
   );
 
+  // =========================================================================
+  // GitHub issues mirror: every saved report (from the owner or an agent)
+  // becomes a public issue on ARCFEED_GITHUB_ISSUES_REPO.
+  // =========================================================================
+  const githubIssuesConfig = readGithubIssuesConfig();
+  const githubIssueLimiter = createIssueRateLimiter({ perHour: 20 });
+  const githubStateLimiter = createIssueRateLimiter({ perHour: 60 });
+  const githubCreateGuard = createInFlightGuard<{ number: number; url: string }>();
+  if (!githubIssuesConfig) {
+    console.log('[ArcFeed] GitHub issues mirror off: ARCFEED_GITHUB_ISSUES_TOKEN is not set.');
+  }
+
+  app.post('/api/issues/github', firebaseUserAuthMiddleware, async (req: Request, res: Response) => {
+    const uid = req.firebaseUser!.uid;
+    if (!githubIssuesConfig) {
+      res.status(503).json({ error: 'GitHub issues are not set up on this server.', code: 'not_configured' });
+      return;
+    }
+    if (!isGithubReporterAllowed(req.firebaseUser!.email, req.firebaseUser!.emailVerified)) {
+      res.status(403).json({ error: 'This account is not allowed to post GitHub issues.', code: 'not_allowed' });
+      return;
+    }
+    const parsed = parseMirrorRequest(uid, req.body);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+    const existing = store.getGithubIssue(uid, parsed.report.id);
+    if (existing) {
+      res.json(existing);
+      return;
+    }
+    const config = githubIssuesConfig;
+    const ownerConfirmed = (req.body as { owner_confirmed?: unknown } | null)?.owner_confirmed === true;
+    const agent = parsed.report.reporter_type === 'agent'
+      ? store.getUserNamespace(uid).agents[parsed.report.reporter_id] ?? null
+      : null;
+    const held = agentAutoFileBlock(parsed.report, agent, ownerConfirmed);
+    if (held) {
+      res.status(409).json({ error: held, code: 'needs_owner_review' });
+      return;
+    }
+    // Agent issues carry the agent name the server knows, not the one the client sent.
+    const report = agent ? { ...parsed.report, reporter_name: agent.name } : parsed.report;
+    try {
+      // Two tabs flushing the same report share one GitHub call instead of filing it twice.
+      const ref = await githubCreateGuard(`${uid}:${report.id}`, async () => {
+        const again = store.getGithubIssue(uid, report.id);
+        if (again) return again;
+        if (!githubIssueLimiter.take(uid)) throw new RateLimitedError();
+        const created = await createGithubIssue(report, config);
+        store.setGithubIssue(uid, report.id, created);
+        return created;
+      });
+      res.json(ref);
+    } catch (err) {
+      if (err instanceof RateLimitedError) {
+        res.status(429).json({ error: 'Too many reports this hour. Try again later.', code: 'rate_limited' });
+        return;
+      }
+      console.error('[ArcFeed] GitHub issue create failed:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'GitHub did not accept the report.', code: 'github_error' });
+    }
+  });
+
+  app.post('/api/issues/github/state', firebaseUserAuthMiddleware, async (req: Request, res: Response) => {
+    const uid = req.firebaseUser!.uid;
+    if (!githubIssuesConfig) {
+      res.status(503).json({ error: 'GitHub issues are not set up on this server.', code: 'not_configured' });
+      return;
+    }
+    if (!isGithubReporterAllowed(req.firebaseUser!.email, req.firebaseUser!.emailVerified)) {
+      res.status(403).json({ error: 'This account is not allowed to post GitHub issues.', code: 'not_allowed' });
+      return;
+    }
+    const { report_id: reportId, status } = (req.body ?? {}) as { report_id?: unknown; status?: unknown };
+    if (typeof reportId !== 'string' || (status !== 'open' && status !== 'resolved')) {
+      res.status(400).json({ error: 'report_id and status (open or resolved) are required.' });
+      return;
+    }
+    const ref = store.getGithubIssue(uid, reportId);
+    if (!ref) {
+      res.status(404).json({ error: 'This report has no GitHub issue.' });
+      return;
+    }
+    if (!githubStateLimiter.take(uid)) {
+      res.status(429).json({ error: 'Too many changes this hour. Try again later.', code: 'rate_limited' });
+      return;
+    }
+    try {
+      await setGithubIssueState(ref.number, status, githubIssuesConfig);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[ArcFeed] GitHub issue state failed:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'GitHub did not accept the change.', code: 'github_error' });
+    }
+  });
+
   app.get('/api/internal/pending', firebaseUserAuthMiddleware, (req: Request, res: Response) => {
     const uid = req.firebaseUser!.uid;
     res.json({ pending: store.getPendingMutations(uid) });
@@ -797,8 +915,9 @@ async function startServer() {
     });
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`[ArcFeed] Server listening on http://0.0.0.0:${PORT}`);
+  const HOST = process.env.HOST || '0.0.0.0';
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`[ArcFeed] Server listening on http://${HOST}:${PORT}`);
   });
 }
 

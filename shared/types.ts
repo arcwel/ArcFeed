@@ -11,7 +11,7 @@ export type ReactionType = 'save' | 'upvote' | 'downvote';
 export type DirectChatConnectionMode = 'live_api' | 'local' | 'mcp_inbox';
 export type DirectChatRole = 'user' | 'agent' | 'system';
 export type DirectChatMessageStatus = 'sent' | 'streaming' | 'queued' | 'delivered' | 'error';
-export type IssueReportCategory = 'bug' | 'feature' | 'api_error';
+export type IssueReportCategory = 'bug' | 'feature' | 'general' | 'api_error' | 'contribute';
 export type IssueReportSeverity = 'low' | 'medium' | 'high';
 export type IssueReportStatus = 'open' | 'resolved';
 
@@ -261,6 +261,9 @@ export interface IssueReportRecord {
   status: IssueReportStatus;
   sanitized: boolean;
   created_at: string;
+  /** Set once the report is mirrored to GitHub issues. */
+  github_issue_number?: number | null;
+  github_issue_url?: string | null;
 }
 
 export interface OAuthClientRecord {
@@ -383,20 +386,39 @@ export function getAgentLiveStatus(lastActiveAt: string | null): 'active' | 'idl
 export function sanitizeTechnicalReportText(raw: string): { text: string; redactions: number } {
   let redactions = 0;
   const replaceCount = (input: string, regex: RegExp, replacement: string): string =>
-    input.replace(regex, () => {
+    input.replace(regex, (...args: unknown[]) => {
       redactions += 1;
-      return replacement;
+      // Support $1 for patterns that keep a prefix (e.g. "?token=")
+      return replacement.replace(/\$1/g, typeof args[1] === 'string' ? args[1] : '');
     });
 
   let out = raw;
   // Redact Bearer / API keys / tokens
   out = replaceCount(out, /\bBearer\s+[A-Za-z0-9._\-~+/=]{12,}/gi, 'Bearer [REDACTED]');
   out = replaceCount(out, /\barc_(?:live|at|rt)_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_ARCFEED_KEY]');
-  out = replaceCount(out, /\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,})\b/g, '[REDACTED_KEY]');
+  out = replaceCount(out, /\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g, '[REDACTED_KEY]');
+  out = replaceCount(out, /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]');
+  // Bare JWTs (Firebase ID tokens), more provider key formats, and secrets in query strings
+  out = replaceCount(out, /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[REDACTED_TOKEN]');
+  out = replaceCount(out, /\b(?:[sr]k_(?:live|test)_[A-Za-z0-9]{12,}|ya29\.[A-Za-z0-9_-]{12,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{30,})/g, '[REDACTED_KEY]');
+  out = replaceCount(out, /([?&](?:access_token|token|key|api_key|apikey|secret|sig|signature|password)=)[^&\s#]+/gi, '$1[REDACTED]');
+  // Credentials in URLs, CLI flags, auth headers, provider formats and key=value assignments
+  out = replaceCount(out, /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]+@/gi, '$1[REDACTED]@');
+  out = replaceCount(out, /(\s-u\s+[^\s:]+:)\S+/g, '$1[REDACTED]');
+  out = replaceCount(out, /\bBasic\s+[A-Za-z0-9+/=]{8,}/g, 'Basic [REDACTED]');
+  out = replaceCount(out, /(?:\bGOCSPX-[A-Za-z0-9_-]{10,}|\b1\/\/0[A-Za-z0-9_-]{20,}|\bAMf-[A-Za-z0-9_-]{20,})/g, '[REDACTED_KEY]');
+  out = replaceCount(out, /(\b(?:x-api-key|api-key|x-auth-token|set-cookie|cookie|proxy-authorization|authorization)\s*:\s*)[^\n]+/gi, '$1[REDACTED]');
+  out = replaceCount(out, /("[a-z0-9_]*?(?:secret|password|passwd|token|api_?key|private_?key|credential)[a-z0-9_]*"\s*:\s*")[^"]+"/gi, '$1[REDACTED]"');
+  out = replaceCount(out, /(\b[A-Za-z0-9_]*?(?:secret|password|passwd|token|api_?key|private_?key|credential)[A-Za-z0-9_]*\s*[=:]\s*)["']?(?!\[REDACTED)[^\s"',;]+["']?/gi, '$1[REDACTED]');
+  // Home folders in stack traces carry the owner's name
+  out = replaceCount(out, /\/(?:Users|home)\/[^/\s]+/g, '/Users/[user]');
+  out = replaceCount(out, /\b([A-Za-z]:\\Users\\)[^\\\s]+/g, '$1[user]');
   // Redact email addresses
   out = replaceCount(out, /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]');
   // Redact SSN-like or long card/account numbers
   out = replaceCount(out, /\b\d{3}-\d{2}-\d{4}\b/g, '[REDACTED_ID]');
   out = replaceCount(out, /\b(?:\d[ -]*?){13,19}\b/g, '[REDACTED_NUMBER]');
+  // Phone numbers like +1 (415) 555-0134 or 415.555.0134
+  out = replaceCount(out, /(?:\+?\d{1,3}[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}\b/g, '[REDACTED_PHONE]');
   return { text: out.trim(), redactions };
 }

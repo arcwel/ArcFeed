@@ -3,15 +3,13 @@ import {
   ArrowDown,
   ArrowUp,
   Image as ImageIcon,
-  Link2,
   Lock,
   Plus,
-  Send,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   COMPOSER_CHANNELS,
@@ -27,14 +25,8 @@ import {
   type PostRecord,
   type PostType,
 } from '../../shared/types';
-import { useUiLayout } from '../lib/uiTheme';
+import { useModalFocus } from '../lib/useModalFocus';
 import { AgentAvatar } from './AgentAvatar';
-import {
-  BriefTypeIcon,
-  CarouselTypeIcon,
-  DecisionTypeIcon,
-  ImageTypeIcon,
-} from './ArcIcons';
 import type { PromoteToCardDraft } from './DirectChatView';
 
 interface CardComposerModalProps {
@@ -79,9 +71,12 @@ interface MentionChipOption {
   financeAllowed: boolean;
 }
 
-const BASE_MENTION_CHIPS: MentionChipOption[] = [
+/**
+ * Used only when no agents are connected yet. Once agents exist, the chips come from the
+ * connected agents themselves (one chip per agent), so names never appear twice.
+ */
+const FALLBACK_MENTION_CHIPS: MentionChipOption[] = [
   { handle: 'claude', label: '@Claude', platform: 'claude', financeAllowed: false },
-  { handle: 'fable', label: '@Fable', platform: 'claude', financeAllowed: false },
   { handle: 'claudefinance', label: '@ClaudeFinance', platform: 'claude', financeAllowed: true },
   { handle: 'dots', label: '@Dots', platform: 'chatgpt', financeAllowed: false },
   { handle: 'gemini', label: '@Gemini', platform: 'gemini', financeAllowed: false },
@@ -111,6 +106,65 @@ async function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
+interface SegmentedOption<T extends string> {
+  value: T;
+  label: string;
+  tone?: 'danger';
+}
+
+/** Segmented radio chips: role=radiogroup with roving focus and arrow-key selection. */
+function Segmented<T extends string>({
+  labelledBy,
+  value,
+  options,
+  onChange,
+}: {
+  labelledBy: string;
+  value: T;
+  options: SegmentedOption<T>[];
+  onChange: (next: T) => void;
+}) {
+  const refs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (index + 1) % options.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp')
+      next = (index - 1 + options.length) % options.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = options.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    onChange(options[next].value);
+    refs.current[next]?.focus();
+  };
+
+  return (
+    <div className="cmp-seg" role="radiogroup" aria-labelledby={labelledBy}>
+      {options.map((opt, i) => {
+        const checked = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            ref={(el) => {
+              refs.current[i] = el;
+            }}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            tabIndex={checked ? 0 : -1}
+            data-tone={opt.tone}
+            onClick={() => onChange(opt.value)}
+            onKeyDown={(e) => onKeyDown(e, i)}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export const CardComposerModal: React.FC<CardComposerModalProps> = ({
   open,
   user,
@@ -122,7 +176,7 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
   onPublish,
   onPublished,
 }) => {
-  const { isBento } = useUiLayout();
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
   const [postType, setPostType] = useState<PostType>('brief');
   const [channel, setChannel] = useState<string>('#ops-inbox');
@@ -160,11 +214,11 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
     return Array.from(set);
   }, [activeChannels]);
 
-  // Combine standard @mention chips with any custom registered agent handles
+  // One chip per connected agent (the server matches the slug of the agent's name).
+  // With no agents connected yet, fall back to the short default roster.
   const allMentionChips = useMemo<MentionChipOption[]>(() => {
-    const list: MentionChipOption[] = [...BASE_MENTION_CHIPS];
-    const seen = new Set(list.map((c) => c.handle));
-
+    const list: MentionChipOption[] = [];
+    const seen = new Set<string>();
     for (const agent of agents) {
       const handle = slugifyAgentHandle(agent.name);
       if (!handle || seen.has(handle)) continue;
@@ -177,7 +231,7 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
         financeAllowed: isFinanceAgent(agent) || agent.platform === 'local_t3',
       });
     }
-    return list;
+    return list.length > 0 ? list : FALLBACK_MENTION_CHIPS;
   }, [agents]);
 
   const isFinanceChannel = channel === FINANCE_PRIVATE_CHANNEL;
@@ -186,6 +240,13 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
     () => (isFinanceChannel ? allMentionChips.filter((c) => c.financeAllowed) : allMentionChips),
     [allMentionChips, isFinanceChannel],
   );
+
+  const financeChipNames = useMemo(() => {
+    const names = allMentionChips.filter((c) => c.financeAllowed).map((c) => c.label);
+    if (names.length === 0) return '';
+    if (names.length === 1) return names[0];
+    return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  }, [allMentionChips]);
 
   // Privacy Guardrail: immediately strip non-finance mentions if user switches to #finance-private
   useEffect(() => {
@@ -238,15 +299,17 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
     }
   }, [open, initialDraft]);
 
-  // Escape key closes modal
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, submitting, onClose]);
+  // Focus in on open, Tab trapped inside, Escape closes (not while publishing), page behind
+  // made inert, focus back to the opener on close.
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const submittingRef = useRef(submitting);
+  submittingRef.current = submitting;
+  useModalFocus(open, overlayRef, {
+    onClose: () => {
+      if (!submittingRef.current) onClose();
+    },
+    initialFocus: headingRef,
+  });
 
   if (!open || typeof document === 'undefined') return null;
 
@@ -421,146 +484,367 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
     }
   };
 
+  const titlePlaceholder =
+    postType === 'decision'
+      ? 'Approve the Q3 vendor contract renewal?'
+      : postType === 'carousel'
+        ? 'Product launch creative options'
+        : postType === 'image'
+          ? 'Homepage hero layout direction'
+          : 'What happened';
+
+  const bodyLabel =
+    postType === 'decision'
+      ? 'Recommendation and impact'
+      : postType === 'image'
+        ? 'Caption'
+        : 'Details';
+
+  const renderUploadInput = (slotKey: string, onUrl: (url: string) => void) => (
+    <input
+      type="file"
+      accept="image/png,image/jpeg,image/webp,image/gif"
+      className="sr-only"
+      onChange={(e) => {
+        const file = e.target.files?.[0];
+        if (file) {
+          void uploadImageFile(file, slotKey, onUrl);
+        }
+        e.target.value = '';
+      }}
+    />
+  );
+
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-end justify-center bg-black/65 backdrop-blur-xs sm:items-center sm:p-4"
+      ref={overlayRef}
+      className="cmp-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="Create Feed Card"
+      aria-labelledby="composer-heading"
       onClick={(e) => {
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
-      <form
-        onSubmit={handleSubmit}
-        className={`flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl ${
-          isBento
-            ? 'rounded-t-[24px] sm:rounded-[22px]'
-            : 'rounded-t-[16px] sm:rounded-[14px]'
-        }`}
-      >
-        {/* Sticky Header */}
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5 sm:px-5">
-          <div>
-            <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">
-              {initialDraft ? 'Promote to Feed Card' : 'Compose Feed Card'}
+      <form onSubmit={handleSubmit} className="cmp-sheet">
+        {/* Sticky header */}
+        <div className="cmp-head">
+          <div className="cmp-grab" aria-hidden="true" />
+          <div className="cmp-head-row">
+            <h2 id="composer-heading" ref={headingRef} tabIndex={-1}>
+              {initialDraft ? 'Promote to card' : 'New card'}
             </h2>
-            <p className="text-[12px] text-[var(--text-muted)]">
-              Post notes, visual assets, carousels, or decisions directly to your agents.
-            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={submitting}
+              aria-label="Close card composer"
+              className="cmp-ib"
+            >
+              <X className="h-5 w-5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={submitting}
-            aria-label="Close card composer"
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
         </div>
 
-        {/* Scrollable Composer Body */}
-        <div className="flex-1 space-y-5 overflow-y-auto px-4 py-4 sm:px-5">
-          {/* Card Format Selector */}
-          <div>
-            <label className="mb-2 block text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-              Card Format
-            </label>
-            <div className="grid grid-cols-4 gap-2">
-              {(
-                [
-                  { id: 'brief', label: 'Brief', Icon: BriefTypeIcon },
-                  { id: 'carousel', label: 'Carousel', Icon: CarouselTypeIcon },
-                  { id: 'image', label: 'Image', Icon: ImageTypeIcon },
-                  { id: 'decision', label: 'Decision', Icon: DecisionTypeIcon },
-                ] as const
-              ).map(({ id, label, Icon }) => {
-                const active = postType === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setPostType(id)}
-                    className={`flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-[12px] border px-2 py-2 text-[12px] font-semibold transition-colors sm:flex-row sm:gap-1.5 ${
-                      active
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" />
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
-            </div>
+        {/* Scrollable body */}
+        <div className="cmp-body">
+          <div className="cmp-field">
+            <span id="composer-format" className="cmp-label">
+              Format
+            </span>
+            <Segmented<PostType>
+              labelledBy="composer-format"
+              value={postType}
+              onChange={setPostType}
+              options={[
+                { value: 'brief', label: 'Brief' },
+                { value: 'carousel', label: 'Carousel' },
+                { value: 'image', label: 'Image' },
+                { value: 'decision', label: 'Decision' },
+              ]}
+            />
           </div>
 
-          {/* Routing Row: Channel + Priority */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="composer-channel"
-                className="mb-1.5 block text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]"
-              >
-                Destination Channel
-              </label>
-              <select
-                id="composer-channel"
-                value={channel}
-                onChange={(e) => setChannel(e.target.value)}
-                className="arc-input h-11 w-full px-3 text-[13px] font-medium"
-              >
-                {channelOptions.map((ch) => (
-                  <option key={ch} value={ch}>
-                    {ch === FINANCE_PRIVATE_CHANNEL ? `${ch} (Private)` : ch}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <span className="mb-1.5 block text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                Priority
-              </span>
-              <div className="grid h-11 grid-cols-3 gap-1.5 rounded-[11px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-1">
-                {(['urgent', 'normal', 'low'] as PostPriority[]).map((p) => {
-                  const active = priority === p;
-                  return (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => setPriority(p)}
-                      className={`rounded-lg text-[12px] font-semibold capitalize transition-colors ${
-                        active
-                          ? p === 'urgent'
-                            ? 'bg-[#EF4444]/20 text-[#FCA5A5]'
-                            : 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {p}
-                    </button>
-                  );
-                })}
+          {/* Brief: optional link pill */}
+          {postType === 'brief' && (
+            <div className="cmp-pair">
+              <div className="cmp-field">
+                <label htmlFor="composer-link-url" className="cmp-label">
+                  Link <small>optional</small>
+                </label>
+                <input
+                  id="composer-link-url"
+                  type="url"
+                  value={linkUrl}
+                  onChange={(e) => setLinkUrl(e.target.value)}
+                  placeholder="https://… shows as a domain pill"
+                  className="arc-input cmp-input"
+                />
+              </div>
+              <div className="cmp-field">
+                <label htmlFor="composer-link-label" className="cmp-label">
+                  Link label <small>optional</small>
+                </label>
+                <input
+                  id="composer-link-label"
+                  type="text"
+                  value={linkLabel}
+                  onChange={(e) => setLinkLabel(e.target.value)}
+                  maxLength={120}
+                  placeholder="Read the spec"
+                  className="arc-input cmp-input"
+                />
               </div>
             </div>
-          </div>
+          )}
 
-          {/* Target Agent @Mention Chips with Privacy Guardrail */}
-          <div>
-            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                Route to Agents (@Mention)
+          {/* Carousel: 2 to 10 slides */}
+          {postType === 'carousel' && (
+            <div className="cmp-field">
+              <span className="cmp-label">
+                Slides <small>2 to 10 · {slides.length} added</small>
               </span>
-              {isFinanceChannel && (
-                <span className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B]/35 bg-[#F59E0B]/12 px-2 py-0.5 text-[11px] font-medium text-[#FCD34D]">
-                  <Lock className="h-3 w-3" />
-                  Privacy Lock: #finance-private restricted to @ClaudeFinance &amp; @LocalT3
+              <ol className="cmp-slides">
+                {slides.map((slide, idx) => (
+                  <li key={slide.id} className="cmp-slide">
+                    <div className="cmp-slide-head">
+                      <span className="cmp-slide-num">{idx + 1}</span>
+                      <span className="cmp-slide-name">Slide {idx + 1}</span>
+                      <button
+                        type="button"
+                        onClick={() => moveSlide(idx, -1)}
+                        disabled={idx === 0}
+                        aria-label={`Move slide ${idx + 1} up`}
+                        className="cmp-ib"
+                      >
+                        <ArrowUp className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveSlide(idx, 1)}
+                        disabled={idx === slides.length - 1}
+                        aria-label={`Move slide ${idx + 1} down`}
+                        className="cmp-ib"
+                      >
+                        <ArrowDown className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeSlide(slide.id)}
+                        disabled={slides.length <= 2}
+                        aria-label={`Remove slide ${idx + 1}`}
+                        className="cmp-ib cmp-ib-danger"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={slide.title}
+                      onChange={(e) => updateSlide(slide.id, { title: e.target.value })}
+                      maxLength={200}
+                      placeholder={`Title for slide ${idx + 1}`}
+                      aria-label={`Slide ${idx + 1} title (required)`}
+                      className="arc-input cmp-input"
+                    />
+                    <textarea
+                      rows={2}
+                      value={slide.body}
+                      onChange={(e) => updateSlide(slide.id, { body: e.target.value })}
+                      maxLength={2000}
+                      placeholder="Slide details, Markdown works here"
+                      aria-label={`Slide ${idx + 1} details`}
+                      className="arc-input cmp-input cmp-textarea-sm"
+                    />
+                    <div className="cmp-row">
+                      <input
+                        type="text"
+                        value={slide.image_url}
+                        onChange={(e) => updateSlide(slide.id, { image_url: e.target.value })}
+                        placeholder="https://… image URL"
+                        aria-label={`Slide ${idx + 1} image URL`}
+                        className="arc-input cmp-input"
+                      />
+                      <label className="cmp-btn">
+                        <ImageIcon className="h-4 w-4" />
+                        <span>{uploadingSlot === slide.id ? 'Uploading…' : 'Image'}</span>
+                        {renderUploadInput(slide.id, (url) =>
+                          updateSlide(slide.id, { image_url: url }),
+                        )}
+                      </label>
+                    </div>
+                    <div className="cmp-pair cmp-pair-tight">
+                      <input
+                        type="url"
+                        value={slide.link_url}
+                        onChange={(e) => updateSlide(slide.id, { link_url: e.target.value })}
+                        placeholder="https://… link"
+                        aria-label={`Slide ${idx + 1} link URL`}
+                        className="arc-input cmp-input"
+                      />
+                      <input
+                        type="text"
+                        value={slide.link_label}
+                        onChange={(e) => updateSlide(slide.id, { link_label: e.target.value })}
+                        placeholder="Link label"
+                        aria-label={`Slide ${idx + 1} link label`}
+                        className="arc-input cmp-input"
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ol>
+              <button
+                type="button"
+                onClick={addSlide}
+                disabled={slides.length >= 10}
+                className="cmp-btn cmp-btn-start"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Add slide</span>
+              </button>
+            </div>
+          )}
+
+          {/* Image: primary plus optional comparison */}
+          {postType === 'image' && (
+            <div className="cmp-drops">
+              <div className="cmp-field">
+                <span className="cmp-label">Image</span>
+                <label className="cmp-drop">
+                  <Upload className="h-5 w-5" />
+                  <span>{uploadingSlot === 'img_primary' ? 'Uploading…' : 'Upload an image'}</span>
+                  {renderUploadInput('img_primary', setPrimaryImageUrl)}
+                </label>
+                <input
+                  type="text"
+                  value={primaryImageUrl}
+                  onChange={(e) => setPrimaryImageUrl(e.target.value)}
+                  placeholder="or paste https://… image URL"
+                  aria-label="Primary image URL"
+                  className="arc-input cmp-input"
+                />
+                {primaryImageUrl && isSafeHttpUrl(primaryImageUrl) && (
+                  <img src={primaryImageUrl} alt="Primary preview" className="cmp-preview" />
+                )}
+              </div>
+
+              <div className="cmp-field">
+                <span className="cmp-label">
+                  Comparison <small>optional</small>
                 </span>
+                <label className="cmp-drop">
+                  <Upload className="h-5 w-5" />
+                  <span>
+                    {uploadingSlot === 'img_compare' ? 'Uploading…' : 'Second image to compare'}
+                  </span>
+                  {renderUploadInput('img_compare', setComparisonImageUrl)}
+                </label>
+                <input
+                  type="text"
+                  value={comparisonImageUrl}
+                  onChange={(e) => setComparisonImageUrl(e.target.value)}
+                  placeholder="or paste https://… image URL"
+                  aria-label="Comparison image URL"
+                  className="arc-input cmp-input"
+                />
+                {comparisonImageUrl && isSafeHttpUrl(comparisonImageUrl) && (
+                  <img src={comparisonImageUrl} alt="Comparison preview" className="cmp-preview" />
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Decision: configurable action buttons */}
+          {postType === 'decision' && (
+            <div className="cmp-field">
+              <span className="cmp-label">
+                Actions <small>{decisionActions.length} of 6</small>
+              </span>
+              <ul className="cmp-chips">
+                {decisionActions.map((action, idx) => (
+                  <li key={`${action}_${idx}`} className="cmp-chip cmp-chip-static">
+                    <span>{action}</span>
+                    {decisionActions.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDecisionActions((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label={`Remove ${action}`}
+                        className="cmp-chip-x"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {decisionActions.length < 6 && (
+                <div className="cmp-row">
+                  <input
+                    type="text"
+                    value={newActionLabel}
+                    onChange={(e) => setNewActionLabel(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addDecisionAction();
+                      }
+                    }}
+                    maxLength={48}
+                    placeholder="Add an action, like Ship Friday"
+                    aria-label="Add an action"
+                    className="arc-input cmp-input"
+                  />
+                  <button type="button" onClick={addDecisionAction} className="cmp-btn">
+                    Add
+                  </button>
+                </div>
               )}
             </div>
-            <div className="flex flex-wrap gap-1.5">
+          )}
+
+          <div className="cmp-field">
+            <label htmlFor="composer-channel" className="cmp-label">
+              Channel
+            </label>
+            <select
+              id="composer-channel"
+              value={channel}
+              onChange={(e) => setChannel(e.target.value)}
+              className="arc-input cmp-input"
+            >
+              {channelOptions.map((ch) => (
+                <option key={ch} value={ch}>
+                  {ch === FINANCE_PRIVATE_CHANNEL ? `${ch} (private)` : ch}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="cmp-field">
+            <span id="composer-priority" className="cmp-label">
+              Priority
+            </span>
+            <Segmented<PostPriority>
+              labelledBy="composer-priority"
+              value={priority}
+              onChange={setPriority}
+              options={[
+                { value: 'low', label: 'Low' },
+                { value: 'normal', label: 'Normal' },
+                { value: 'urgent', label: 'Urgent', tone: 'danger' },
+              ]}
+            />
+          </div>
+
+          <div className="cmp-field">
+            <span id="composer-mentions" className="cmp-label">
+              Mention
+            </span>
+            <div className="cmp-chips" role="group" aria-labelledby="composer-mentions">
               {visibleMentionChips.map((chip) => {
                 const selected = selectedMentions.includes(chip.handle);
                 return (
@@ -568,11 +852,8 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
                     key={chip.handle}
                     type="button"
                     onClick={() => toggleMention(chip.handle)}
-                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-[10px] border px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                      selected
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                    }`}
+                    aria-pressed={selected}
+                    className="cmp-chip"
                   >
                     <AgentAvatar
                       name={chip.label}
@@ -587,16 +868,21 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
                 );
               })}
             </div>
+            {isFinanceChannel && (
+              <p className="cmp-locknote">
+                <Lock className="h-4 w-4" />
+                <span>
+                  #finance-private: only finance agents
+                  {financeChipNames ? `, like ${financeChipNames},` : ''} can be mentioned
+                </span>
+              </p>
+            )}
           </div>
 
-          {/* Core Title & Source Tag */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="sm:col-span-2">
-              <label
-                htmlFor="composer-title"
-                className="mb-1.5 block text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]"
-              >
-                Title *
+          <div className="cmp-pair cmp-pair-title">
+            <div className="cmp-field">
+              <label htmlFor="composer-title" className="cmp-label">
+                Title
               </label>
               <input
                 id="composer-title"
@@ -604,25 +890,14 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 maxLength={240}
-                placeholder={
-                  postType === 'decision'
-                    ? 'e.g. Approve Q3 vendor contract renewal?'
-                    : postType === 'carousel'
-                      ? 'e.g. Product launch creative options'
-                      : postType === 'image'
-                        ? 'e.g. Homepage hero layout direction'
-                        : 'Headline or directive for your agents'
-                }
-                className="arc-input h-11 w-full px-3 text-[13.5px]"
+                placeholder={titlePlaceholder}
+                aria-required="true"
+                className="arc-input cmp-input"
               />
             </div>
-
-            <div>
-              <label
-                htmlFor="composer-source"
-                className="mb-1.5 block text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]"
-              >
-                Source Tag
+            <div className="cmp-field">
+              <label htmlFor="composer-source" className="cmp-label">
+                Source
               </label>
               <input
                 id="composer-source"
@@ -631,22 +906,14 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
                 onChange={(e) => setSourceApp(e.target.value)}
                 maxLength={80}
                 placeholder="User"
-                className="arc-input h-11 w-full px-3 text-[13px]"
+                className="arc-input cmp-input"
               />
             </div>
           </div>
 
-          {/* Body / Caption / Recommendation Summary */}
-          <div>
-            <label
-              htmlFor="composer-body"
-              className="mb-1.5 block text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]"
-            >
-              {postType === 'decision'
-                ? 'Recommendation & Impact Summary (Markdown)'
-                : postType === 'image'
-                  ? 'Caption / Notes (Markdown)'
-                  : 'Body (Markdown supported)'}
+          <div className="cmp-field">
+            <label htmlFor="composer-body" className="cmp-label">
+              {bodyLabel} <small>Markdown works here</small>
             </label>
             <textarea
               id="composer-body"
@@ -656,344 +923,46 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
               maxLength={12000}
               placeholder={
                 postType === 'decision'
-                  ? 'Outline the trade-offs, recommendation, and impact so the decision record is crystal clear…'
-                  : 'Write Markdown notes, bullet points, or agent instructions…'
+                  ? 'The trade-offs, what you recommend, and what it changes'
+                  : 'Notes, bullet points, or instructions for your agents'
               }
-              className="arc-input w-full px-3 py-2.5 text-[13.5px] leading-relaxed"
+              className="arc-input cmp-input cmp-textarea"
             />
           </div>
 
-          {/* BRIEF-specific Link Pill */}
-          {postType === 'brief' && (
-            <div className="rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-inset)]/60 p-3.5">
-              <div className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-secondary)]">
-                <Link2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>Optional Link Pill</span>
-              </div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <input
-                  type="url"
-                  value={linkUrl}
-                  onChange={(e) => setLinkUrl(e.target.value)}
-                  placeholder="https://example.com/reference"
-                  className="arc-input h-10 w-full px-3 text-[12.5px]"
-                />
-                <input
-                  type="text"
-                  value={linkLabel}
-                  onChange={(e) => setLinkLabel(e.target.value)}
-                  maxLength={120}
-                  placeholder="Optional link label"
-                  className="arc-input h-10 w-full px-3 text-[12.5px]"
-                />
-              </div>
-            </div>
-          )}
-
-          {/* IMAGE-specific Upload & Comparison Slot */}
-          {postType === 'image' && (
-            <div className="space-y-3 rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-inset)]/60 p-3.5">
-              <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-secondary)]">
-                <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>Image Assets (Primary + Optional Side-by-Side Comparison)</span>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {/* Primary Image */}
-                <div className="space-y-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
-                      Primary Image *
-                    </span>
-                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--bg-surface-hover)]">
-                      <Upload className="h-3 w-3" />
-                      <span>{uploadingSlot === 'img_primary' ? 'Uploading…' : 'Upload'}</span>
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp,image/gif"
-                        className="sr-only"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) {
-                            void uploadImageFile(file, 'img_primary', setPrimaryImageUrl);
-                          }
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
-                  </div>
-                  <input
-                    type="text"
-                    value={primaryImageUrl}
-                    onChange={(e) => setPrimaryImageUrl(e.target.value)}
-                    placeholder="Paste image URL or upload"
-                    className="arc-input h-9 w-full px-2.5 text-[12px]"
-                  />
-                  {primaryImageUrl && isSafeHttpUrl(primaryImageUrl) && (
-                    <img
-                      src={primaryImageUrl}
-                      alt="Primary preview"
-                      className="h-28 w-full rounded-lg border border-[var(--border-subtle)] object-cover"
-                    />
-                  )}
-                </div>
-
-                {/* Comparison Image */}
-                <div className="space-y-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
-                      Comparison Slot (Optional)
-                    </span>
-                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--bg-surface-hover)]">
-                      <Upload className="h-3 w-3" />
-                      <span>{uploadingSlot === 'img_compare' ? 'Uploading…' : 'Upload'}</span>
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp,image/gif"
-                        className="sr-only"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) {
-                            void uploadImageFile(file, 'img_compare', setComparisonImageUrl);
-                          }
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
-                  </div>
-                  <input
-                    type="text"
-                    value={comparisonImageUrl}
-                    onChange={(e) => setComparisonImageUrl(e.target.value)}
-                    placeholder="Optional side-by-side image URL"
-                    className="arc-input h-9 w-full px-2.5 text-[12px]"
-                  />
-                  {comparisonImageUrl && isSafeHttpUrl(comparisonImageUrl) && (
-                    <img
-                      src={comparisonImageUrl}
-                      alt="Comparison preview"
-                      className="h-28 w-full rounded-lg border border-[var(--border-subtle)] object-cover"
-                    />
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* CAROUSEL Multi-Slide Builder (2–10 slides) */}
-          {postType === 'carousel' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                  Carousel Slides ({slides.length} / 10)
-                </span>
-                <button
-                  type="button"
-                  onClick={addSlide}
-                  disabled={slides.length >= 10}
-                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-[12px] font-semibold text-[var(--accent)] disabled:opacity-40"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Add Slide</span>
-                </button>
-              </div>
-
-              <div className="space-y-3">
-                {slides.map((slide, idx) => (
-                  <div
-                    key={slide.id}
-                    className="rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-inset)]/60 p-3.5 space-y-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-semibold text-[var(--text-primary)]">
-                        Slide {idx + 1}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => moveSlide(idx, -1)}
-                          disabled={idx === 0}
-                          aria-label={`Move slide ${idx + 1} up`}
-                          className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-secondary)] disabled:opacity-30"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => moveSlide(idx, 1)}
-                          disabled={idx === slides.length - 1}
-                          aria-label={`Move slide ${idx + 1} down`}
-                          className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-secondary)] disabled:opacity-30"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => removeSlide(slide.id)}
-                          disabled={slides.length <= 2}
-                          aria-label={`Remove slide ${idx + 1}`}
-                          className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[#F87171] disabled:opacity-30"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <input
-                      type="text"
-                      value={slide.title}
-                      onChange={(e) => updateSlide(slide.id, { title: e.target.value })}
-                      maxLength={200}
-                      placeholder={`Slide ${idx + 1} title *`}
-                      className="arc-input h-9 w-full px-3 text-[13px]"
-                    />
-                    <textarea
-                      rows={2}
-                      value={slide.body}
-                      onChange={(e) => updateSlide(slide.id, { body: e.target.value })}
-                      maxLength={2000}
-                      placeholder="Slide details (Markdown)"
-                      className="arc-input w-full px-3 py-2 text-[12.5px]"
-                    />
-
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          value={slide.image_url}
-                          onChange={(e) => updateSlide(slide.id, { image_url: e.target.value })}
-                          placeholder="Optional slide image URL"
-                          className="arc-input h-9 flex-1 px-2.5 text-[12px]"
-                        />
-                        <label className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--accent)]">
-                          <Upload className="h-3 w-3" />
-                          <span>{uploadingSlot === slide.id ? '…' : 'Img'}</span>
-                          <input
-                            type="file"
-                            accept="image/png,image/jpeg,image/webp,image/gif"
-                            className="sr-only"
-                            onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              if (file) {
-                                void uploadImageFile(file, slide.id, (url) =>
-                                  updateSlide(slide.id, { image_url: url }),
-                                );
-                              }
-                              e.target.value = '';
-                            }}
-                          />
-                        </label>
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <input
-                          type="url"
-                          value={slide.link_url}
-                          onChange={(e) => updateSlide(slide.id, { link_url: e.target.value })}
-                          placeholder="Link URL"
-                          className="arc-input h-9 w-full px-2.5 text-[12px]"
-                        />
-                        <input
-                          type="text"
-                          value={slide.link_label}
-                          onChange={(e) => updateSlide(slide.id, { link_label: e.target.value })}
-                          placeholder="Link label"
-                          className="arc-input h-9 w-full px-2.5 text-[12px]"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* DECISION-specific Configurable Action Buttons */}
-          {postType === 'decision' && (
-            <div className="space-y-2.5 rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-inset)]/60 p-3.5">
-              <div className="text-[12px] font-semibold text-[var(--text-secondary)]">
-                Decision Action Buttons ({decisionActions.length} / 6)
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {decisionActions.map((action, idx) => (
-                  <div
-                    key={`${action}_${idx}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--text-primary)]"
-                  >
-                    <span>{action}</span>
-                    {decisionActions.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDecisionActions((prev) => prev.filter((_, i) => i !== idx))
-                        }
-                        aria-label={`Remove ${action}`}
-                        className="text-[var(--text-muted)] hover:text-[#F87171]"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-              {decisionActions.length < 6 && (
-                <div className="flex items-center gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={newActionLabel}
-                    onChange={(e) => setNewActionLabel(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        addDecisionAction();
-                      }
-                    }}
-                    maxLength={48}
-                    placeholder="Add custom action (e.g. Request Revision)"
-                    className="arc-input h-9 flex-1 px-3 text-[12.5px]"
-                  />
-                  <button
-                    type="button"
-                    onClick={addDecisionAction}
-                    className="arc-btn-secondary h-9 px-3 text-[12px] font-semibold"
-                  >
-                    Add
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
           {error && (
-            <div className="rounded-[12px] border border-[#EF4444]/35 bg-[#EF4444]/10 px-3.5 py-2.5 text-[12.5px] text-[#FCA5A5]">
+            <p className="cmp-error" role="alert">
               {error}
-            </div>
+            </p>
           )}
         </div>
 
-        {/* Sticky Footer */}
-        <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 sm:px-5">
-          <div className="text-[11.5px] text-[var(--text-muted)]">
-            Publishing to <span className="font-semibold text-[var(--text-primary)]">{channel}</span>
+        {/* Sticky footer */}
+        <div className="cmp-foot">
+          <p className="cmp-foot-note">
+            Publishing to <b>{channel}</b>
             {selectedMentions.length > 0 && (
-              <span> · {selectedMentions.length} agent{selectedMentions.length === 1 ? '' : 's'} notified</span>
+              <span>
+                {' '}
+                · {selectedMentions.length} agent{selectedMentions.length === 1 ? '' : 's'} notified
+              </span>
             )}
-          </div>
-          <div className="flex items-center gap-2">
+          </p>
+          <div className="cmp-foot-acts">
             <button
               type="button"
               onClick={onClose}
               disabled={submitting}
-              className="arc-btn-secondary min-h-[42px] px-4 text-[13px] font-medium"
+              className="cmp-btn cmp-btn-ghost cmp-cancel"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting || Boolean(uploadingSlot)}
-              className="arc-btn-primary inline-flex min-h-[42px] items-center gap-1.5 px-4 text-[13px] font-semibold disabled:opacity-50"
+              className="arc-btn-primary cmp-btn cmp-btn-go"
             >
-              <Send className="h-3.5 w-3.5" />
-              <span>{submitting ? 'Publishing…' : 'Publish Card'}</span>
+              {submitting ? 'Publishing…' : 'Publish card'}
             </button>
           </div>
         </div>

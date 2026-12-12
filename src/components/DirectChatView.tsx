@@ -13,22 +13,23 @@ import {
 import type { User } from 'firebase/auth';
 import {
   Archive,
-  ArrowUpRight,
+  ArchiveRestore,
+  ArrowUp,
+  Mic,
   Check,
-  ChevronDown,
   Clock,
-  Edit3,
+  List,
   Lock,
-  PanelLeftClose,
-  PanelLeftOpen,
+  PanelLeft,
+  Pencil,
   Plus,
-  Send,
+  Share,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { OPEN_TALK_TO_FEED_EVENT } from './TalkToFeedDrawer';
 import {
   FINANCE_PRIVATE_CHANNEL,
   inferConnectionMode,
@@ -42,9 +43,7 @@ import {
 } from '../../shared/types';
 import { db, getRuntimeConfig } from '../firebase';
 import { generateDocId } from '../lib/crypto';
-import { useUiLayout } from '../lib/uiTheme';
-import { AgentAvatar, formatRelativeTime } from './AgentAvatar';
-import { ChatIcon } from './ArcIcons';
+import { AgentAvatar } from './AgentAvatar';
 import { SafeMarkdown } from './SafeMarkdown';
 
 export interface PromoteToCardDraft {
@@ -179,23 +178,60 @@ function toIso(val: unknown): string {
   return new Date().toISOString();
 }
 
-function modeBadgeStyle(mode: DirectChatConnectionMode): { label: string; className: string } {
-  if (mode === 'live_api') {
-    return {
-      label: 'Live API',
-      className: 'bg-[#6366F1]/14 text-[#A5B4FC] border-[#6366F1]/30',
-    };
-  }
-  if (mode === 'local') {
-    return {
-      label: 'Local',
-      className: 'bg-[#10B981]/14 text-[#6EE7B7] border-[#10B981]/30',
-    };
-  }
-  return {
-    label: 'MCP Inbox',
-    className: 'bg-[#F59E0B]/14 text-[#FCD34D] border-[#F59E0B]/30',
-  };
+const MODE_LABELS: Record<DirectChatConnectionMode, string> = {
+  live_api: 'Live API',
+  local: 'Local',
+  mcp_inbox: 'MCP Inbox',
+};
+
+function modeLabel(mode: DirectChatConnectionMode): string {
+  return MODE_LABELS[mode] ?? 'MCP Inbox';
+}
+
+/** Compact age for the thread list: now, 22m, 6h, Mon, Dec 3 */
+function shortAgo(iso: string | null): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return 'now';
+  const diffMin = Math.floor(Math.max(0, Date.now() - ts) / 60000);
+  if (diffMin < 1) return 'now';
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const date = new Date(ts);
+  if (diffHr < 24 * 7) return date.toLocaleDateString([], { weekday: 'short' });
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+/** Clock time for a message: 09:04, or Mon 09:04 when it is not from today */
+function clockTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  const sameDay = date.toDateString() === new Date().toDateString();
+  return sameDay ? time : `${date.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+}
+
+/** Day separator label: Today, Yesterday, or a short date */
+function dayLabel(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return 'Today';
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return date.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+/**
+ * Label under an avatar in the phone agent strip: the agent's short name, never cut mid-word.
+ * "Gemini / Antigravity" -> "Gemini", "Local AI (T3)" -> "Local AI", "Claude Finance" -> "Finance".
+ */
+function shortAgentLabel(name: string, isFinance: boolean): string {
+  if (isFinance) return 'Finance';
+  const head = name.includes('/') ? name.split('/')[0] ?? name : name;
+  const cleaned = head.replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+  return cleaned || name;
 }
 
 function autoTitleFromPrompt(prompt: string, agentName: string): string {
@@ -218,7 +254,6 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
   onPromoteToCard,
   onOpenAgentSetup,
 }) => {
-  const { isBento } = useUiLayout();
   const capabilities = getRuntimeConfig()?.directChatCapabilities;
 
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
@@ -229,6 +264,10 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
   const [editingChatId, setEditingChatId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [pickerAnchor, setPickerAnchor] = useState<'pane' | 'drawer' | 'phone'>('pane');
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [headerEditing, setHeaderEditing] = useState(false);
+  const [headerTitle, setHeaderTitle] = useState('');
 
   const [messages, setMessages] = useState<DirectChatMessageRecord[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
@@ -242,9 +281,10 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
   const [localConfig, setLocalConfig] = useState<LocalBrowserConfig>(() => readLocalBrowserConfig());
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const pickerRef = useRef<HTMLDivElement | null>(null);
 
-  // Merge registered agents with built-in presets so every requested agent is immediately pickable
+  // Chat lists only the agents that are actually connected. The built-in roster is kept
+  // separately as a quiet "Not connected" group whose rows open agent setup, so a message is
+  // never queued for an agent that has no inbox to read it.
   const agentOptions = useMemo<AgentOption[]>(() => {
     const registeredOptions: AgentOption[] = agents.map((a) => {
       let mode = inferConnectionMode(a);
@@ -263,9 +303,13 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
       };
     });
 
+    return registeredOptions;
+  }, [agents, capabilities?.anthropicAvailable]);
+
+  const notConnectedPresets = useMemo<AgentOption[]>(() => {
     const missingPresets: AgentOption[] = [];
     for (const preset of DEFAULT_AGENT_PRESETS) {
-      const alreadyHas = registeredOptions.some((opt) => {
+      const alreadyHas = agentOptions.some((opt) => {
         if (preset.isFinance) return opt.isFinance;
         if (preset.platform === 'claude') return opt.platform === 'claude' && !opt.isFinance;
         return opt.platform === preset.platform;
@@ -284,8 +328,8 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
       }
     }
 
-    return [...registeredOptions, ...missingPresets];
-  }, [agents, capabilities?.anthropicAvailable]);
+    return missingPresets;
+  }, [agentOptions]);
 
   // Select most recent non-archived chat by default
   useEffect(() => {
@@ -365,17 +409,42 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
     [directChats],
   );
 
-  // Close desktop agent picker dropdown on outside click
+  // Close the new-chat picker and the mode menu on outside click or Escape
   useEffect(() => {
-    if (!desktopPickerOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
-        setDesktopPickerOpen(false);
-      }
+    if (!desktopPickerOpen && !modeMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Element | null;
+      if (desktopPickerOpen && !target?.closest('[data-chat-picker]')) setDesktopPickerOpen(false);
+      if (modeMenuOpen && !target?.closest('[data-chat-modemenu]')) setModeMenuOpen(false);
     };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [desktopPickerOpen]);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setDesktopPickerOpen(false);
+      setModeMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [desktopPickerOpen, modeMenuOpen]);
+
+  // Close the phone threads drawer with Escape
+  useEffect(() => {
+    if (!mobileThreadsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileThreadsOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [mobileThreadsOpen]);
+
+  // Leave header rename and the mode menu when the thread changes
+  useEffect(() => {
+    setHeaderEditing(false);
+    setModeMenuOpen(false);
+  }, [selectedChatId]);
 
   // Live Firestore subcollection listener for active chat messages
   useEffect(() => {
@@ -797,180 +866,258 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
     await onRenameChat(chatId, trimmed);
   };
 
-  const renderGroupedSidebarList = () => (
-    <div className="flex h-full flex-col">
-      {/* Desktop / Drawer Agent Picker Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-3">
-        <div className="min-w-0">
-          <div className="text-[13px] font-semibold text-[var(--text-primary)]">Conversations</div>
-          <div className="text-[11px] text-[var(--text-muted)]">
-            {directChats.filter((c) => !c.archived).length} active threads
-          </div>
+  const startHeaderRename = () => {
+    if (!activeChat) return;
+    setHeaderTitle(activeChat.title);
+    setHeaderEditing(true);
+  };
+
+  const commitHeaderRename = async () => {
+    if (!activeChat) return;
+    const trimmed = headerTitle.trim();
+    setHeaderEditing(false);
+    if (!trimmed || trimmed === activeChat.title) return;
+    try {
+      await onRenameChat(activeChat.id, trimmed);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Unable to rename thread.');
+    }
+  };
+
+  const openPicker = (anchor: 'pane' | 'drawer' | 'phone') => {
+    setModeMenuOpen(false);
+    setPickerAnchor(anchor);
+    setDesktopPickerOpen((open) => !(open && pickerAnchor === anchor));
+  };
+
+  const activeCount = directChats.filter((c) => !c.archived).length;
+
+  // Shared icon-button look: 44px target, quiet until hovered
+  const iconBtn =
+    'grid h-11 w-11 shrink-0 place-items-center rounded-[var(--control-radius)] text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface-elevated)] hover:text-[var(--text-primary)]';
+
+  /** Roster agents that are not connected: listed quietly, each row opens agent setup. */
+  const renderNotConnected = (onDone: () => void, variant: 'menu' | 'page') =>
+    notConnectedPresets.length > 0 ? (
+      <div
+        role="group"
+        aria-label="Not connected"
+        className={variant === 'menu' ? 'mt-1 border-t border-[var(--border-subtle)] pt-1' : 'mt-6'}
+      >
+        <div className="px-2 pb-1 pt-2 text-[13px] font-semibold text-[var(--text-muted)]">
+          Not connected
         </div>
-
-        <div className="relative" ref={pickerRef}>
+        {notConnectedPresets.map((opt) => (
           <button
+            key={opt.id}
             type="button"
-            onClick={() => setDesktopPickerOpen((v) => !v)}
-            className="arc-btn-primary inline-flex min-h-[36px] items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-semibold"
+            role={variant === 'menu' ? 'menuitem' : undefined}
+            onClick={() => {
+              onDone();
+              onOpenAgentSetup();
+            }}
+            className="flex min-h-11 w-full items-center gap-3 rounded-[6px] px-2 text-left text-[14px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span>New</span>
-            <ChevronDown className="h-3 w-3 opacity-80" />
+            <AgentAvatar
+              name={opt.name}
+              platform={opt.platform}
+              lastActiveAt={null}
+              size="xs"
+              showStatusDot={false}
+            />
+            <span className="min-w-0 flex-1 truncate">{opt.name}</span>
+            <span className="shrink-0 text-[13px] font-semibold text-[var(--accent-text)]">
+              Set up
+            </span>
           </button>
+        ))}
+      </div>
+    ) : null;
 
-          {desktopPickerOpen && (
-            <div
-              className="absolute right-0 top-[calc(100%+6px)] z-50 w-64 overflow-hidden rounded-[14px] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
-              role="menu"
-            >
-              <div className="border-b border-[var(--border-subtle)] px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                Start New Chat With
-              </div>
-              <div className="max-h-72 overflow-y-auto py-1">
-                {agentOptions.map((opt) => {
-                  const badge = modeBadgeStyle(opt.connectionMode);
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => void handleStartNewChat(opt)}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-[var(--bg-surface-hover)]"
-                    >
-                      <AgentAvatar
-                        name={opt.name}
-                        platform={opt.platform}
-                        lastActiveAt={opt.lastActiveAt}
-                        customAvatarUrl={customAvatars[opt.id]}
-                        size="xs"
-                        showStatusDot={opt.registered}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
-                          {opt.name}
-                        </div>
-                        <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
-                          <span>{badge.label}</span>
-                          {opt.isFinance && (
-                            <span className="inline-flex items-center gap-0.5 text-[#FBBF24]">
-                              <Lock className="h-2.5 w-2.5" /> Finance
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+  const renderAgentPicker = (anchor: 'pane' | 'drawer' | 'phone') =>
+    desktopPickerOpen && pickerAnchor === anchor ? (
+      <div
+        data-chat-picker
+        role="menu"
+        aria-label="New conversation with"
+        className={`absolute ${anchor === 'pane' ? 'left-0' : 'right-0'} top-[calc(100%+4px)] z-50 w-[280px] max-w-[calc(100vw-24px)] rounded-[var(--control-radius)] border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] p-1 shadow-[var(--card-shadow)]`}
+      >
+        <div className="px-2 pb-1 pt-2 text-[13px] font-semibold text-[var(--text-muted)]">
+          New conversation with
+        </div>
+        <div className="max-h-[min(420px,70vh)] overflow-y-auto">
+          {agentOptions.length === 0 && (
+            <p className="px-2 py-2 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+              No agents connected yet.
+            </p>
           )}
+          {agentOptions.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              role="menuitem"
+              onClick={() => void handleStartNewChat(opt)}
+              className="flex min-h-11 w-full items-center gap-3 rounded-[6px] px-2 text-left text-[14px] font-semibold text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-surface-hover)]"
+            >
+              <AgentAvatar
+                name={opt.name}
+                platform={opt.platform}
+                lastActiveAt={opt.lastActiveAt}
+                customAvatarUrl={customAvatars[opt.id]}
+                size="xs"
+                showStatusDot={opt.registered}
+              />
+              <span className="min-w-0 flex-1 truncate">{opt.name}</span>
+              {opt.isFinance && (
+                <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" aria-label="Finance only" />
+              )}
+              <span className="shrink-0 text-[13px] font-medium text-[var(--text-muted)]">
+                {modeLabel(opt.connectionMode)}
+              </span>
+            </button>
+          ))}
+          {renderNotConnected(() => setDesktopPickerOpen(false), 'menu')}
         </div>
       </div>
+    ) : null;
 
-      {/* Grouped Thread List */}
-      <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-4">
+  const renderThreadList = (variant: 'pane' | 'drawer') => (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex h-14 shrink-0 items-center gap-1 border-b border-[var(--border-subtle)] pl-4 pr-2">
+        <h2 className="mr-auto text-[16px] font-bold text-[var(--text-primary)]">Threads</h2>
+        <div className="relative" data-chat-picker>
+          <button
+            type="button"
+            onClick={() => openPicker(variant)}
+            aria-label="New conversation"
+            aria-haspopup="menu"
+            aria-expanded={desktopPickerOpen && pickerAnchor === variant}
+            className={iconBtn}
+          >
+            <Plus className="h-5 w-5" />
+          </button>
+          {renderAgentPicker(variant)}
+        </div>
+        {variant === 'pane' ? (
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Hide threads"
+            title="Hide threads"
+            className={iconBtn}
+          >
+            <PanelLeft className="h-5 w-5" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setMobileThreadsOpen(false)}
+            aria-label="Close threads"
+            className={iconBtn}
+          >
+            <X className="h-5 w-5" />
+          </button>
+        )}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-4">
         {groupedChats.length === 0 ? (
-          <div className="rounded-[12px] border border-dashed border-[var(--border-subtle)] px-3.5 py-6 text-center">
-            <ChatIcon className="mx-auto mb-2 h-6 w-6 text-[var(--text-muted)]" />
-            <p className="text-[12.5px] font-medium text-[var(--text-primary)]">No chats yet</p>
-            <p className="mt-1 text-[11.5px] text-[var(--text-muted)]">
-              Pick an agent to start a multi-turn thread.
-            </p>
-          </div>
+          <p className="px-2 py-6 text-[14px] leading-relaxed text-[var(--text-muted)]">
+            No threads yet. Start one with the + button or pick an agent.
+          </p>
         ) : (
           groupedChats.map((group) => {
             const matchedOpt = agentOptions.find((o) => o.id === group.agentId);
+            const headingId = `tg-${variant}-${group.agentId}`;
             return (
-              <div key={group.agentId} className="space-y-1">
-                <div className="flex items-center justify-between px-2 py-1">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <AgentAvatar
-                      name={group.agentName}
-                      platform={group.agentPlatform}
-                      lastActiveAt={matchedOpt?.lastActiveAt ?? null}
-                      customAvatarUrl={customAvatars[group.agentId]}
-                      size="xs"
-                      showStatusDot={false}
-                    />
-                    <span className="truncate text-[11.5px] font-semibold text-[var(--text-secondary)]">
-                      {group.agentName}
-                    </span>
-                    <span className="text-[10.5px] text-[var(--text-muted)]">
-                      ({group.chats.length})
-                    </span>
-                  </div>
+              <section key={group.agentId} aria-labelledby={headingId} className="group/tg pt-2">
+                <div className="flex min-h-11 items-center gap-2 pl-2">
+                  <h3
+                    id={headingId}
+                    className="mr-auto truncate text-[13px] font-[650] text-[var(--text-secondary)]"
+                  >
+                    {group.agentName}
+                  </h3>
                   {matchedOpt && (
                     <button
                       type="button"
                       onClick={() => void handleStartNewChat(matchedOpt)}
                       title={`New chat with ${group.agentName}`}
                       aria-label={`New chat with ${group.agentName}`}
-                      className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                      className={`${iconBtn} text-[var(--text-muted)] md:opacity-0 md:focus-visible:opacity-100 md:group-hover/tg:opacity-100`}
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      <Plus className="h-4 w-4" />
                     </button>
                   )}
                 </div>
 
-                <div className="space-y-1">
+                <div className="grid gap-0.5">
                   {group.chats.map((chat) => {
                     const isSelected = chat.id === selectedChatId;
-                    const badge = modeBadgeStyle(chat.connection_mode);
                     const isEditing = editingChatId === chat.id;
                     const isConfirmingDelete = confirmDeleteId === chat.id;
 
-                    return (
-                      <div
-                        key={chat.id}
-                        className={`group relative rounded-[11px] border transition-colors ${
-                          isSelected
-                            ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)]'
-                            : 'border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)]'
-                        }`}
-                      >
-                        {isEditing ? (
-                          <form
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              void commitRename(chat.id);
+                    if (isEditing) {
+                      return (
+                        <form
+                          key={chat.id}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void commitRename(chat.id);
+                          }}
+                          className="flex items-center gap-1 rounded-[var(--control-radius)] bg-[var(--bg-surface-hover)] p-1"
+                        >
+                          <label className="sr-only" htmlFor={`rename-${variant}-${chat.id}`}>
+                            Thread title
+                          </label>
+                          <input
+                            id={`rename-${variant}-${chat.id}`}
+                            type="text"
+                            value={editingTitle}
+                            onChange={(e) => setEditingTitle(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') setEditingChatId(null);
                             }}
-                            className="flex items-center gap-1.5 p-2"
+                            autoFocus
+                            maxLength={140}
+                            className="arc-input h-11 min-w-0 flex-1 px-3 text-[14px] md:h-9"
+                          />
+                          <button
+                            type="submit"
+                            aria-label="Save thread title"
+                            className="grid h-11 w-11 shrink-0 place-items-center rounded-[var(--control-radius)] bg-[var(--accent)] text-[var(--text-ink)] hover:bg-[var(--accent-hover)] md:h-9 md:w-9"
                           >
-                            <input
-                              type="text"
-                              value={editingTitle}
-                              onChange={(e) => setEditingTitle(e.target.value)}
-                              autoFocus
-                              maxLength={140}
-                              className="arc-input h-8 flex-1 px-2 text-[12px]"
-                            />
-                            <button
-                              type="submit"
-                              aria-label="Save thread title"
-                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent)] text-white"
-                            >
-                              <Check className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingChatId(null)}
-                              aria-label="Cancel rename"
-                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-muted)]"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </form>
-                        ) : (
+                            <Check className="h-4 w-4" />
+                          </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setSelectedChatId(chat.id);
-                              setMobileThreadsOpen(false);
-                              setConfirmDeleteId(null);
-                            }}
-                            className="flex w-full items-start gap-2.5 px-2.5 py-2 text-left"
+                            onClick={() => setEditingChatId(null)}
+                            aria-label="Cancel rename"
+                            className={`${iconBtn} md:h-9 md:w-9`}
                           >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </form>
+                      );
+                    }
+
+                    return (
+                      <div key={chat.id} className="group/row relative">
+                        <button
+                          type="button"
+                          aria-current={isSelected ? 'true' : undefined}
+                          onClick={() => {
+                            setSelectedChatId(chat.id);
+                            setMobileThreadsOpen(false);
+                            setConfirmDeleteId(null);
+                          }}
+                          className={`grid min-h-11 w-full grid-cols-[24px_minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-0.5 rounded-[var(--control-radius)] p-2 text-left transition-colors duration-150 ${
+                            isSelected
+                              ? 'bg-[var(--bg-surface-hover)]'
+                              : 'hover:bg-[var(--bg-surface-elevated)]'
+                          }`}
+                        >
+                          <span className="row-span-2 self-start">
                             <AgentAvatar
                               name={chat.agent_name}
                               platform={chat.agent_platform}
@@ -979,112 +1126,117 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
                               size="xs"
                               showStatusDot={false}
                             />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-1.5">
-                                <span className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
-                                  {chat.title}
-                                </span>
-                                <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
-                                  {formatRelativeTime(chat.last_message_at)}
-                                </span>
-                              </div>
-                              <div className="mt-1 flex items-center gap-1.5">
-                                <span
-                                  className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[9.5px] font-semibold ${badge.className}`}
-                                >
-                                  {badge.label}
-                                </span>
-                                {chat.archived && (
-                                  <span className="text-[10px] text-[var(--text-muted)]">
-                                    Archived
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </button>
-                        )}
+                          </span>
+                          <span className="truncate text-[14px] font-[550] text-[var(--text-primary)]">
+                            {chat.title}
+                          </span>
+                          <time
+                            dateTime={chat.last_message_at}
+                            className="font-mono text-[13px] text-[var(--text-muted)]"
+                          >
+                            {shortAgo(chat.last_message_at)}
+                          </time>
+                          <span className="col-start-2 col-end-[-1] truncate text-[13px] text-[var(--text-muted)]">
+                            <span className="font-semibold text-[var(--text-secondary)]">
+                              {modeLabel(chat.connection_mode)}
+                            </span>
+                            {' · '}
+                            {chat.last_message_preview || 'No messages yet'}
+                            {chat.archived && ' · Archived'}
+                          </span>
+                        </button>
 
-                        {!isEditing && (
-                          <div className="flex items-center justify-end gap-1 px-2 pb-1.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
-                            {isConfirmingDelete ? (
-                              <div className="flex items-center gap-1 text-[10.5px]">
-                                <span className="text-[#F87171]">Delete?</span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    void onDeleteChat(chat.id);
-                                    setConfirmDeleteId(null);
-                                  }}
-                                  className="rounded bg-[#EF4444] px-1.5 py-0.5 font-semibold text-white"
-                                >
-                                  Yes
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(null)}
-                                  className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]"
-                                >
-                                  No
-                                </button>
-                              </div>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingChatId(chat.id);
-                                    setEditingTitle(chat.title);
-                                  }}
-                                  title="Rename thread"
-                                  aria-label="Rename thread"
-                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-inset)] hover:text-[var(--text-primary)]"
-                                >
-                                  <Edit3 className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void onArchiveChat(chat.id, !chat.archived)}
-                                  title={chat.archived ? 'Restore thread' : 'Archive thread'}
-                                  aria-label={chat.archived ? 'Restore thread' : 'Archive thread'}
-                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-inset)] hover:text-[var(--text-primary)]"
-                                >
-                                  <Archive className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(chat.id)}
-                                  title="Delete thread"
-                                  aria-label="Delete thread"
-                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-[#EF4444]/15 hover:text-[#F87171]"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
+                        {/* Row actions: under the selected row on phones, on hover at desktop sizes */}
+                        <div
+                          className={`items-center justify-end gap-0.5 px-1 pb-1 md:absolute md:right-1 md:top-1 md:rounded-[var(--control-radius)] md:bg-[var(--bg-surface-elevated)] md:p-0.5 md:shadow-lg ${
+                            isConfirmingDelete
+                              ? 'flex'
+                              : `hidden md:group-focus-within/row:flex md:group-hover/row:flex ${
+                                  isSelected ? 'max-md:flex' : ''
+                                }`
+                          }`}
+                        >
+                          {isConfirmingDelete ? (
+                            <>
+                              <span className="px-2 text-[13px] font-semibold text-[var(--danger)]">
+                                Delete thread?
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void onDeleteChat(chat.id);
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="inline-flex h-11 items-center rounded-[6px] bg-[var(--danger)] px-3 text-[13px] font-semibold text-[var(--bg-canvas)] md:h-8"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="inline-flex h-11 items-center rounded-[6px] px-3 text-[13px] font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] md:h-8"
+                              >
+                                Keep
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingChatId(chat.id);
+                                  setEditingTitle(chat.title);
+                                }}
+                                title="Rename thread"
+                                aria-label="Rename thread"
+                                className={`${iconBtn} md:h-8 md:w-8`}
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void onArchiveChat(chat.id, !chat.archived)}
+                                title={chat.archived ? 'Restore thread' : 'Archive thread'}
+                                aria-label={chat.archived ? 'Restore thread' : 'Archive thread'}
+                                className={`${iconBtn} md:h-8 md:w-8`}
+                              >
+                                {chat.archived ? (
+                                  <ArchiveRestore className="h-4 w-4" />
+                                ) : (
+                                  <Archive className="h-4 w-4" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(chat.id)}
+                                title="Delete thread"
+                                aria-label="Delete thread"
+                                className={`${iconBtn} hover:text-[var(--danger)] md:h-8 md:w-8`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
                 </div>
-              </div>
+              </section>
             );
           })
         )}
       </div>
 
-      {/* Footer toggle for archived threads */}
       {archivedCount > 0 && (
-        <div className="border-t border-[var(--border-subtle)] px-3 py-2">
+        <div className="shrink-0 border-t border-[var(--border-subtle)] p-2">
           <button
             type="button"
             onClick={() => setShowArchived((v) => !v)}
-            className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
+            className="flex min-h-11 w-full items-center gap-2 rounded-[var(--control-radius)] px-2 text-[13px] font-semibold text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-surface-elevated)] hover:text-[var(--text-primary)]"
           >
-            <span className="inline-flex items-center gap-1.5">
-              <Archive className="h-3.5 w-3.5" />
-              {showArchived ? 'Hide archived' : `Show archived (${archivedCount})`}
-            </span>
+            <Archive className="h-4 w-4" />
+            {showArchived ? 'Hide archived' : `Show archived (${archivedCount})`}
           </button>
         </div>
       )}
@@ -1095,259 +1247,400 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
     activeAgentOption?.isFinance ??
     (activeChat?.agent_name.toLowerCase().includes('finance') || false);
 
+  const agentAvatarFor = (size: 'xs' | 'sm') =>
+    activeChat ? (
+      <AgentAvatar
+        name={activeChat.agent_name}
+        platform={activeChat.agent_platform}
+        lastActiveAt={activeAgentOption?.lastActiveAt ?? null}
+        customAvatarUrl={customAvatars[activeChat.agent_id]}
+        size={size}
+        showStatusDot={size === 'sm' ? (activeAgentOption?.registered ?? false) : false}
+      />
+    ) : null;
+
   return (
-    <section className="flex flex-col gap-3">
-      {/* Mobile Horizontal Scrollable Agent Picker Strip (< md) */}
-      <div className="md:hidden">
-        <div className="mb-1.5 flex items-center justify-between px-0.5">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-            Start or Switch Agent Chat
+    <section className="arc-chat flex min-w-0 flex-col" aria-label="Direct chat">
+      {/* Phones: the screen title lives in the tab bar; the thread header row below carries
+          the Threads drawer trigger and the new-conversation picker, so no extra title row. */}
+      <h2 className="sr-only md:hidden">Chat</h2>
+
+      {/* Phones: connected agents, full short names; the last item opens agent setup */}
+      <div
+        role="group"
+        aria-label="Agents"
+        className="no-scrollbar -mx-1 flex gap-1 overflow-x-auto px-1 pb-1 pt-2 md:hidden"
+      >
+        {agentOptions.map((opt) => {
+          const isActiveAgent = activeChat?.agent_id === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={isActiveAgent}
+              aria-label={opt.name}
+              title={opt.name}
+              onClick={() => void handleSelectOrCreateForAgent(opt, false)}
+              className={`grid w-[84px] shrink-0 content-start justify-items-center gap-1 rounded-[var(--control-radius)] px-1 py-1 text-center text-[13px] font-semibold leading-4 transition-colors duration-150 ${
+                isActiveAgent ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+              }`}
+            >
+              <AgentAvatar
+                name={opt.name}
+                platform={opt.platform}
+                lastActiveAt={opt.lastActiveAt}
+                customAvatarUrl={customAvatars[opt.id]}
+                size="md"
+                selected={isActiveAgent}
+                showStatusDot={opt.registered}
+              />
+              <span className="line-clamp-2 break-words">{shortAgentLabel(opt.name, opt.isFinance)}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={onOpenAgentSetup}
+          className="grid w-[84px] shrink-0 content-start justify-items-center gap-1 rounded-[var(--control-radius)] px-1 py-1 text-center text-[13px] font-semibold leading-4 text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
+        >
+          <span className="grid h-10 w-10 place-items-center rounded-[12px] border border-dashed border-[var(--border-strong)]">
+            <Plus className="h-5 w-5" aria-hidden="true" />
           </span>
-          <button
-            type="button"
-            onClick={() => setMobileThreadsOpen(true)}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[12px] font-semibold text-[var(--text-primary)]"
-          >
-            <PanelLeftOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
-            <span>Threads ({directChats.filter((c) => !c.archived).length})</span>
-          </button>
-        </div>
-        <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
-          {agentOptions.map((opt) => {
-            const isActiveAgent = activeChat?.agent_id === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => void handleSelectOrCreateForAgent(opt, false)}
-                className={`flex shrink-0 items-center gap-2 rounded-[12px] border px-2.5 py-2 transition-colors ${
-                  isActiveAgent
-                    ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
-                }`}
-              >
-                <AgentAvatar
-                  name={opt.name}
-                  platform={opt.platform}
-                  lastActiveAt={opt.lastActiveAt}
-                  customAvatarUrl={customAvatars[opt.id]}
-                  size="xs"
-                  showStatusDot={opt.registered}
-                />
-                <span className="whitespace-nowrap text-[12px] font-medium text-[var(--text-primary)]">
-                  {opt.name}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+          <span>{agentOptions.length === 0 ? 'Connect' : 'Add agent'}</span>
+        </button>
       </div>
 
-      {/* Main Split Chat Container */}
-      <div
-        className={`arc-card relative flex h-[calc(100vh-220px)] min-h-[520px] overflow-hidden ${
-          isBento ? 'rounded-[20px]' : 'rounded-[12px]'
-        }`}
-      >
-        {/* Desktop & Tablet Collapsible Agent-Grouped Sidebar */}
+      {/* Split view: thread pane + conversation (one bordered panel from md up) */}
+      <div className="md:flex md:h-[calc(100dvh-200px)] md:min-h-[520px] lg:h-[calc(100dvh-72px)] md:overflow-hidden md:rounded-[var(--card-radius)] md:border md:border-[var(--border-subtle)] md:bg-[var(--bg-canvas)]">
         {sidebarOpen && (
-          <aside className="hidden w-[280px] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-inset)]/40 md:flex md:flex-col">
-            {renderGroupedSidebarList()}
+          <aside
+            aria-label="Threads"
+            className="hidden w-[288px] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] md:flex md:flex-col lg:w-[300px]"
+          >
+            {renderThreadList('pane')}
           </aside>
         )}
 
-        {/* Mobile Slide-Over Threads Drawer */}
+        {/* Phones: threads drawer */}
         {mobileThreadsOpen && (
           <div className="fixed inset-0 z-50 flex md:hidden">
             <div
-              className="fixed inset-0 bg-black/60 backdrop-blur-xs"
+              className="arc-scrim fixed inset-0"
+              aria-hidden="true"
               onClick={() => setMobileThreadsOpen(false)}
             />
-            <div className="relative z-10 flex h-full w-[85vw] max-w-[320px] flex-col border-r border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
-              <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-3">
-                <span className="text-[14px] font-semibold text-[var(--text-primary)]">
-                  Agent Threads
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setMobileThreadsOpen(false)}
-                  aria-label="Close threads drawer"
-                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="min-h-0 flex-1">{renderGroupedSidebarList()}</div>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Threads"
+              className="pt-safe relative z-10 flex h-full w-[86vw] max-w-[340px] flex-col rounded-r-[var(--card-radius)] border-r border-[var(--border-strong)] bg-[var(--bg-surface)]"
+            >
+              {renderThreadList('drawer')}
             </div>
           </div>
         )}
 
-        {/* Right Conversation Canvas */}
+        {/* Conversation */}
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* Active Thread Header */}
-          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5 sm:px-4">
-            <div className="flex min-w-0 items-center gap-2.5">
+          <header className="sticky top-[calc(57px+env(safe-area-inset-top))] z-20 -mx-4 flex min-h-12 items-center gap-0.5 border-b border-[var(--border-subtle)] bg-[var(--header-bg)] px-1 py-0.5 backdrop-blur-[18px] sm:-mx-6 md:static md:mx-0 md:min-h-14 md:gap-1 md:bg-transparent md:py-1 md:pl-4 md:pr-1 md:backdrop-blur-none">
+            {/* Phones: Threads drawer trigger */}
+            <button
+              type="button"
+              onClick={() => setMobileThreadsOpen(true)}
+              aria-haspopup="dialog"
+              aria-label={`Threads, ${activeCount} active`}
+              title="Threads"
+              className={`${iconBtn} md:hidden`}
+            >
+              <List className="h-5 w-5" />
+            </button>
+
+            {!sidebarOpen && (
               <button
                 type="button"
-                onClick={() => setSidebarOpen((v) => !v)}
-                title={sidebarOpen ? 'Collapse conversations' : 'Expand conversations'}
-                aria-label={sidebarOpen ? 'Collapse conversations' : 'Expand conversations'}
-                className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] md:flex"
+                onClick={() => setSidebarOpen(true)}
+                aria-label="Show threads"
+                title="Show threads"
+                className={`${iconBtn} -ml-2 hidden md:grid`}
               >
-                {sidebarOpen ? (
-                  <PanelLeftClose className="h-4 w-4" />
-                ) : (
-                  <PanelLeftOpen className="h-4 w-4" />
-                )}
+                <PanelLeft className="h-5 w-5" />
               </button>
+            )}
 
-              {activeChat ? (
-                <>
-                  <AgentAvatar
-                    name={activeChat.agent_name}
-                    platform={activeChat.agent_platform}
-                    lastActiveAt={activeAgentOption?.lastActiveAt ?? null}
-                    customAvatarUrl={customAvatars[activeChat.agent_id]}
-                    size="sm"
-                    showStatusDot={activeAgentOption?.registered ?? false}
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h2 className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
-                        {activeChat.title}
+            {activeChat ? (
+              <>
+                <span className="mr-1.5 shrink-0 md:hidden">{agentAvatarFor('xs')}</span>
+                <span className="mr-1 hidden shrink-0 md:inline-flex">{agentAvatarFor('sm')}</span>
+
+                {headerEditing ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void commitHeaderRename();
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-1"
+                  >
+                    <label className="sr-only" htmlFor="arc-chat-title">
+                      Thread title
+                    </label>
+                    <input
+                      id="arc-chat-title"
+                      type="text"
+                      value={headerTitle}
+                      onChange={(e) => setHeaderTitle(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') setHeaderEditing(false);
+                      }}
+                      autoFocus
+                      maxLength={140}
+                      className="h-9 min-w-0 flex-1 rounded-[6px] bg-[var(--bg-surface-elevated)] px-2 text-[17px] font-bold tracking-[-0.01em] text-[var(--text-primary)] shadow-[0_0_0_2px_var(--accent-hover)] outline-none focus-visible:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      aria-label="Save thread title"
+                      className="grid h-11 w-11 shrink-0 place-items-center rounded-[var(--control-radius)] bg-[var(--accent)] text-[var(--text-ink)] hover:bg-[var(--accent-hover)]"
+                    >
+                      <Check className="h-[18px] w-[18px]" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHeaderEditing(false)}
+                      aria-label="Cancel rename"
+                      className={iconBtn}
+                    >
+                      <X className="h-[18px] w-[18px]" />
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <div className="grid min-w-0 flex-1">
+                      <h2 className="flex min-w-0 items-center gap-1.5 text-[15px] font-bold leading-6 tracking-[-0.01em] text-[var(--text-primary)] md:px-1 md:text-[17px] md:leading-8">
+                        <span className="truncate">{activeChat.title}</span>
+                        {isFinanceActive && (
+                          <Lock
+                            className="h-3.5 w-3.5 shrink-0 text-[var(--warning)] md:hidden"
+                            aria-label="#finance-private only"
+                          />
+                        )}
                       </h2>
+                      <p className="hidden truncate px-1 text-[13px] text-[var(--text-muted)] md:block">
+                        <span className="font-semibold text-[var(--text-secondary)]">
+                          {modeLabel(activeChat.connection_mode)}
+                        </span>
+                        {' · '}
+                        {activeChat.agent_name}
+                        {isFinanceActive && (
+                          <span className="text-[var(--warning)]">
+                            {' · '}
+                            <Lock className="inline h-3 w-3 align-[-1px]" aria-hidden="true" />{' '}
+                            #finance-private only
+                          </span>
+                        )}
+                      </p>
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                      <span>{activeChat.agent_name}</span>
-                      <span>·</span>
-                      <span
-                        className={`inline-flex items-center gap-1 font-medium ${
-                          isFinanceActive ? 'text-[#FBBF24]' : 'text-[var(--text-muted)]'
-                        }`}
+
+                    <button
+                      type="button"
+                      onClick={startHeaderRename}
+                      aria-label="Rename thread"
+                      title="Rename thread"
+                      className={`${iconBtn} hidden md:grid`}
+                    >
+                      <Pencil className="h-[18px] w-[18px]" />
+                    </button>
+
+                    {/* Connection mode, endpoint settings and new session live in one menu */}
+                    <div className="relative" data-chat-modemenu>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDesktopPickerOpen(false);
+                          setModeMenuOpen((v) => !v);
+                        }}
+                        aria-haspopup="menu"
+                        aria-expanded={modeMenuOpen}
+                        aria-label={`Connection: ${modeLabel(activeChat.connection_mode)}`}
+                        title="Connection mode"
+                        className="grid h-11 min-w-11 shrink-0 place-items-center rounded-[var(--control-radius)] px-0 text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface-elevated)] hover:text-[var(--text-primary)] lg:px-1"
                       >
-                        <Lock className="h-3 w-3" />
-                        {isFinanceActive
-                          ? '#finance-private only'
-                          : '#finance-private excluded'}
-                      </span>
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <ChatIcon className="h-5 w-5 text-[var(--accent)]" active />
-                  <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
-                    Direct Chat
-                  </h2>
-                </div>
-              )}
-            </div>
-
-            {activeChat && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {/* Connection mode selector */}
-                <div className="inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5 text-[11px]">
-                  {(['live_api', 'local', 'mcp_inbox'] as DirectChatConnectionMode[]).map(
-                    (mode) => {
-                      const active = activeChat.connection_mode === mode;
-                      const label =
-                        mode === 'live_api'
-                          ? 'Live API'
-                          : mode === 'local'
-                            ? 'Local'
-                            : 'MCP Inbox';
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => void handleSwitchMode(mode)}
-                          className={`rounded-md px-2 py-1 font-medium transition-colors ${
-                            active
-                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                          }`}
+                        <SlidersHorizontal className="h-[18px] w-[18px] lg:hidden" />
+                        <span className="hidden h-7 items-center rounded-[6px] border border-[var(--border-strong)] px-2 text-[13px] font-semibold lg:inline-flex">
+                          {modeLabel(activeChat.connection_mode)}
+                        </span>
+                      </button>
+                      {modeMenuOpen && (
+                        <div
+                          role="menu"
+                          aria-label="Connection mode"
+                          className="absolute right-0 top-[calc(100%+4px)] z-50 w-[260px] rounded-[var(--control-radius)] border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] p-1 shadow-[var(--card-shadow)]"
                         >
-                          {label}
-                        </button>
-                      );
-                    },
-                  )}
-                </div>
+                          <div className="px-2 pb-1 pt-2 text-[13px] font-semibold text-[var(--text-muted)]">
+                            <span className="md:hidden">{activeChat.agent_name} · </span>
+                            Connection
+                          </div>
+                          {(['live_api', 'local', 'mcp_inbox'] as DirectChatConnectionMode[]).map(
+                            (mode) => {
+                              const active = activeChat.connection_mode === mode;
+                              return (
+                                <button
+                                  key={mode}
+                                  type="button"
+                                  role="menuitemradio"
+                                  aria-checked={active}
+                                  onClick={() => {
+                                    setModeMenuOpen(false);
+                                    void handleSwitchMode(mode);
+                                  }}
+                                  className="flex min-h-11 w-full items-center gap-3 rounded-[6px] px-2 text-left text-[14px] font-semibold text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-surface-hover)]"
+                                >
+                                  <span className="flex-1">{modeLabel(mode)}</span>
+                                  {active && <Check className="h-4 w-4 text-[var(--accent-text)]" />}
+                                </button>
+                              );
+                            },
+                          )}
+                          <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                          {activeChat.connection_mode === 'local' && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setModeMenuOpen(false);
+                                setLocalConfigOpen((v) => !v);
+                              }}
+                              className="flex min-h-11 w-full items-center gap-3 rounded-[6px] px-2 text-left text-[14px] font-semibold text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-surface-hover)]"
+                            >
+                              <SlidersHorizontal className="h-4 w-4 text-[var(--text-muted)]" />
+                              Local endpoint
+                            </button>
+                          )}
+                          {activeAgentOption && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setModeMenuOpen(false);
+                                void handleStartNewChat(activeAgentOption);
+                              }}
+                              className="flex min-h-11 w-full items-center gap-3 rounded-[6px] px-2 text-left text-[14px] font-semibold text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-surface-hover)]"
+                            >
+                              <Plus className="h-4 w-4 text-[var(--text-muted)]" />
+                              New session with {activeAgentOption.name}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setModeMenuOpen(false);
+                              startHeaderRename();
+                            }}
+                            className="flex min-h-11 w-full items-center gap-3 rounded-[6px] px-2 text-left text-[14px] font-semibold text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-surface-hover)] md:hidden"
+                          >
+                            <Pencil className="h-4 w-4 text-[var(--text-muted)]" />
+                            Rename thread
+                          </button>
+                          {messages.length > 0 && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setModeMenuOpen(false);
+                                handlePromoteThread();
+                              }}
+                              className="flex min-h-11 w-full items-center gap-3 rounded-[6px] px-2 text-left text-[14px] font-semibold text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-surface-hover)] md:hidden"
+                            >
+                              <Share className="h-4 w-4 text-[var(--text-muted)]" />
+                              Promote thread to Feed Card
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
 
-                {activeChat.connection_mode === 'local' && (
-                  <button
-                    type="button"
-                    onClick={() => setLocalConfigOpen((v) => !v)}
-                    title="Configure Local AI endpoint"
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Endpoint</span>
-                  </button>
+                    {messages.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handlePromoteThread}
+                        aria-label="Promote thread to Feed Card"
+                        title="Promote thread to Feed Card"
+                        className="hidden h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-[var(--control-radius)] px-3 text-[14px] font-semibold text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface-elevated)] hover:text-[var(--text-primary)] md:inline-flex"
+                      >
+                        <Share className="h-[18px] w-[18px]" />
+                        <span className="hidden whitespace-nowrap sm:inline">Promote to Feed Card</span>
+                      </button>
+                    )}
+                  </>
                 )}
+              </>
+            ) : (
+              <h2 className="flex-1 px-1 text-[15px] font-bold tracking-[-0.01em] text-[var(--text-primary)] md:text-[17px]">
+                No thread open
+              </h2>
+            )}
 
-                {activeAgentOption && (
-                  <button
-                    type="button"
-                    onClick={() => void handleStartNewChat(activeAgentOption)}
-                    title="Start fresh session with this agent"
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">New Session</span>
-                  </button>
-                )}
-
-                {messages.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handlePromoteThread}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-2.5 text-[11.5px] font-semibold text-[var(--accent)] hover:brightness-110"
-                  >
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                    <span>Promote to Feed Card</span>
-                  </button>
-                )}
+            {/* Phones: new-conversation picker */}
+            {!headerEditing && (
+              <div className="relative md:hidden" data-chat-picker>
+                <button
+                  type="button"
+                  onClick={() => openPicker('phone')}
+                  aria-label="New conversation"
+                  aria-haspopup="menu"
+                  aria-expanded={desktopPickerOpen && pickerAnchor === 'phone'}
+                  className={iconBtn}
+                >
+                  <Plus className="h-5 w-5" />
+                </button>
+                {renderAgentPicker('phone')}
               </div>
             )}
           </header>
 
-          {/* Local AI Browser Endpoint Popover */}
+          {/* Local AI browser endpoint settings */}
           {localConfigOpen && activeChat?.connection_mode === 'local' && (
-            <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-inset)] px-4 py-3">
-              <div className="flex flex-wrap items-end gap-2.5">
+            <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+              <div className="mx-auto flex max-w-[720px] flex-wrap items-end gap-2">
                 <div className="min-w-[200px] flex-1">
-                  <label className="mb-1 block text-[11px] font-semibold text-[var(--text-secondary)]">
-                    Local Ollama / OpenAI-Compatible Endpoint (called directly from your browser)
+                  <label
+                    htmlFor="arc-local-endpoint"
+                    className="mb-1 block text-[13px] font-semibold text-[var(--text-secondary)]"
+                  >
+                    Local endpoint (Ollama or OpenAI-compatible, called from this browser)
                   </label>
                   <input
+                    id="arc-local-endpoint"
                     type="url"
                     value={localConfig.endpoint}
                     onChange={(e) =>
                       setLocalConfig((prev) => ({ ...prev, endpoint: e.target.value }))
                     }
                     placeholder="http://localhost:11434/api/chat"
-                    className="arc-input h-9 w-full px-3 text-[12.5px]"
+                    className="arc-input h-11 w-full px-3 font-mono text-[13px]"
                   />
                 </div>
                 <div className="w-40">
-                  <label className="mb-1 block text-[11px] font-semibold text-[var(--text-secondary)]">
+                  <label
+                    htmlFor="arc-local-model"
+                    className="mb-1 block text-[13px] font-semibold text-[var(--text-secondary)]"
+                  >
                     Model
                   </label>
                   <input
+                    id="arc-local-model"
                     type="text"
                     value={localConfig.model}
                     onChange={(e) =>
                       setLocalConfig((prev) => ({ ...prev, model: e.target.value }))
                     }
                     placeholder="llama3.2"
-                    className="arc-input h-9 w-full px-3 text-[12.5px]"
+                    className="arc-input h-11 w-full px-3 font-mono text-[13px]"
                   />
                 </div>
                 <button
                   type="button"
                   onClick={handleSaveLocalConfig}
-                  className="arc-btn-primary h-9 px-3 text-[12px] font-semibold"
+                  className="arc-btn-primary h-11 rounded-[var(--control-radius)] px-4 text-[14px] font-semibold"
                 >
                   Save
                 </button>
@@ -1355,208 +1648,235 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
             </div>
           )}
 
-          {/* Message Timeline */}
-          <div className="flex-1 overflow-y-auto px-3.5 py-4 sm:px-5">
+          {/* Message timeline: the page scrolls on phones, the pane scrolls from md up */}
+          <div className="min-h-0 md:flex-1 md:overflow-y-auto md:overscroll-contain">
             {!activeChat ? (
-              <div className="mx-auto flex h-full max-w-lg flex-col items-center justify-center text-center">
-                <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                  <ChatIcon className="h-6 w-6" active />
-                </div>
-                <h3 className="text-[16px] font-semibold text-[var(--text-primary)]">
-                  Start a Direct Conversation
+              <div className="mx-auto max-w-[480px] px-4 py-10">
+                <h3 className="text-[20px] font-bold tracking-[-0.01em] text-[var(--text-primary)]">
+                  Start a conversation
                 </h3>
-                <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
-                  Chat directly with any registered agent across concurrent threads. Live API and
-                  Local agents stream immediately with scoped ArcFeed memory; MCP agents pick up
-                  queued prompts from their inbox.
+                <p className="mt-1 text-[14px] leading-relaxed text-[var(--text-secondary)]">
+                  Live API and Local agents stream replies with scoped ArcFeed memory. MCP agents
+                  pick up queued prompts from their inbox.
                 </p>
-                <div className="mt-5 grid w-full grid-cols-2 gap-2 sm:grid-cols-3">
-                  {agentOptions.map((opt) => {
-                    const badge = modeBadgeStyle(opt.connectionMode);
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => void handleStartNewChat(opt)}
-                        className="flex flex-col items-center gap-2 rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-inset)]/60 p-3 text-center transition-colors hover:border-[var(--accent)]/45 hover:bg-[var(--bg-surface-hover)]"
-                      >
-                        <AgentAvatar
-                          name={opt.name}
-                          platform={opt.platform}
-                          lastActiveAt={opt.lastActiveAt}
-                          customAvatarUrl={customAvatars[opt.id]}
-                          size="sm"
-                          showStatusDot={opt.registered}
-                        />
-                        <div className="w-full truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
-                          {opt.name}
-                        </div>
-                        <span
-                          className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}
-                        >
-                          {badge.label}
-                        </span>
-                      </button>
-                    );
-                  })}
+                <div className="mt-4 grid gap-0.5">
+                  {agentOptions.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => void handleStartNewChat(opt)}
+                      className="flex min-h-11 items-center gap-3 rounded-[var(--control-radius)] px-2 py-1 text-left transition-colors duration-150 hover:bg-[var(--bg-surface-elevated)]"
+                    >
+                      <AgentAvatar
+                        name={opt.name}
+                        platform={opt.platform}
+                        lastActiveAt={opt.lastActiveAt}
+                        customAvatarUrl={customAvatars[opt.id]}
+                        size="xs"
+                        showStatusDot={opt.registered}
+                      />
+                      <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-[var(--text-primary)]">
+                        {opt.name}
+                      </span>
+                      <span className="text-[13px] font-semibold text-[var(--text-secondary)]">
+                        {modeLabel(opt.connectionMode)}
+                      </span>
+                    </button>
+                  ))}
                 </div>
+                {agentOptions.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={onOpenAgentSetup}
+                    className="arc-btn-primary mt-4 inline-flex min-h-11 items-center gap-2 rounded-[var(--control-radius)] px-4 text-[14px] font-semibold"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Connect an agent
+                  </button>
+                )}
+                {renderNotConnected(() => {}, 'page')}
               </div>
             ) : messagesLoading ? (
-              <div className="flex h-full items-center justify-center text-[13px] text-[var(--text-muted)]">
-                Loading thread messages…
-              </div>
+              <p className="px-4 py-10 text-center text-[13px] text-[var(--text-muted)]">
+                Loading messages…
+              </p>
             ) : (
-              <div className="mx-auto max-w-3xl space-y-4">
+              <div className="mx-auto grid max-w-[720px] gap-5 px-4 pb-[calc(var(--tabbar)+120px+env(safe-area-inset-bottom))] pt-5 md:px-6 md:pb-6 md:pt-6">
                 {messages.length === 0 && (
-                  <div className="rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-inset)]/50 p-4 text-[12.5px] text-[var(--text-secondary)]">
-                    <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
-                      <Sparkles className="h-4 w-4 text-[var(--accent)]" />
-                      <span>
-                        {activeChat.connection_mode === 'mcp_inbox'
-                          ? `${activeChat.agent_name} · MCP Inbox Queue Ready`
-                          : `${activeChat.agent_name} · Ready with Scoped Memory`}
-                      </span>
-                    </div>
-                    <p className="mt-1.5 leading-relaxed">
+                  <div className="mx-auto max-w-[440px] py-6 text-center text-[14px] leading-relaxed text-[var(--text-muted)]">
+                    <p>
                       {activeChat.connection_mode === 'mcp_inbox'
-                        ? 'Messages you send here are queued into this agent’s direct_chat_queue (via get_mentions_inbox). When the agent responds using reply_direct_chat, the reply appears right in this thread.'
-                        : isFinanceActive
-                          ? 'This thread is strictly isolated to #finance-private memory and posts.'
-                          : 'Replies automatically pull relevant saved items and recent posts from this agent’s allowed channels, strictly excluding #finance-private.'}
+                        ? `${activeChat.agent_name} reads its MCP inbox on a schedule, so replies arrive here when it next checks in.`
+                        : `Replies from ${activeChat.agent_name} stream in as it writes.`}
+                    </p>
+                    <p className="mt-1">
+                      {isFinanceActive
+                        ? 'This thread only sees #finance-private memory and posts.'
+                        : 'It can draw on its allowed channels; #finance-private stays out.'}
                     </p>
                     {!activeAgentOption?.registered &&
                       activeChat.connection_mode === 'mcp_inbox' && (
                         <button
                           type="button"
                           onClick={onOpenAgentSetup}
-                          className="mt-2.5 inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--accent)] hover:underline"
+                          className="mt-2 inline-flex min-h-11 items-center px-2 text-[14px] font-semibold text-[var(--accent-text)] hover:underline"
                         >
-                          Connect {activeChat.agent_name} credentials in Agents →
+                          Connect {activeChat.agent_name} in Agents
                         </button>
                       )}
                   </div>
                 )}
 
-                {messages.map((msg) => {
+                {messages.map((msg, index) => {
                   const isUser = msg.role === 'user';
-                  return (
-                    <div
-                      key={msg.id}
-                      className={`flex gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}
-                    >
-                      {!isUser && (
-                        <div className="mt-0.5 shrink-0">
-                          <AgentAvatar
-                            name={activeChat.agent_name}
-                            platform={activeChat.agent_platform}
-                            lastActiveAt={activeAgentOption?.lastActiveAt ?? null}
-                            customAvatarUrl={customAvatars[activeChat.agent_id]}
-                            size="xs"
-                            showStatusDot={false}
-                          />
-                        </div>
-                      )}
-
-                      <div
-                        className={`group max-w-[86%] rounded-[16px] border px-3.5 py-2.5 sm:max-w-[78%] ${
-                          isUser
-                            ? 'border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-primary)]'
-                        }`}
+                  const day = dayLabel(msg.created_at);
+                  const dayNote =
+                    index === 0 || dayLabel(messages[index - 1].created_at) !== day ? (
+                      <p
+                        key={`day-${msg.id}`}
+                        className="justify-self-center text-[13px] text-[var(--text-muted)]"
                       >
-                        <div className="mb-1 flex items-center justify-between gap-3 text-[11px] text-[var(--text-muted)]">
-                          <span className="font-semibold text-[var(--text-secondary)]">
-                            {msg.author_name}
-                          </span>
-                          <span>{formatRelativeTime(msg.created_at)}</span>
-                        </div>
+                        {day}
+                      </p>
+                    ) : null;
 
-                        <div className="text-[13.5px] leading-relaxed">
+                  if (isUser) {
+                    return [
+                      dayNote,
+                      <div
+                        key={msg.id}
+                        className="group/msg grid max-w-[min(85%,520px)] justify-items-end gap-1 justify-self-end"
+                      >
+                        <div className="arc-chat-bubble rounded-[16px_16px_4px_16px] bg-[var(--bg-surface-hover)] px-3 py-2 text-[15px] leading-[1.5] text-[var(--text-primary)]">
                           <SafeMarkdown content={msg.content} />
                         </div>
-
-                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 pt-1.5">
-                          <div className="flex items-center gap-1.5">
-                            {msg.status === 'queued' && (
-                              <span className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B]/35 bg-[#F59E0B]/12 px-1.5 py-0.5 text-[10.5px] font-medium text-[#FCD34D]">
-                                <Clock className="h-3 w-3" />
-                                Queued for agent pickup
-                              </span>
-                            )}
-                            {msg.promoted_post_id && (
-                              <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#34D399]">
-                                <Check className="h-3 w-3" />
-                                Promoted to Feed
-                              </span>
-                            )}
-                          </div>
-
+                        <div className="flex items-center gap-1 text-[13px] text-[var(--text-muted)]">
                           <button
                             type="button"
                             onClick={() => handlePromoteSingleMessage(msg)}
-                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--accent)]"
+                            aria-label="Promote message to Feed Card"
+                            title="Promote to Feed Card"
+                            className="-my-3 grid h-11 w-11 place-items-center rounded-[6px] text-[var(--text-muted)] transition-opacity duration-150 hover:text-[var(--text-primary)] md:h-7 md:w-7 md:opacity-0 md:focus-visible:opacity-100 md:group-hover/msg:opacity-100"
                           >
-                            <ArrowUpRight className="h-3 w-3" />
-                            <span>Promote to Feed Card</span>
+                            <Share className="h-3.5 w-3.5" />
                           </button>
+                          <time dateTime={msg.created_at} className="font-mono">
+                            {clockTime(msg.created_at)}
+                          </time>
+                          {msg.status === 'queued' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span className="whitespace-nowrap">Queued for agent pickup</span>
+                            </>
+                          )}
+                          {msg.promoted_post_id && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <Check className="h-3.5 w-3.5 text-[var(--success)]" aria-hidden="true" />
+                              <span>Promoted</span>
+                            </>
+                          )}
                         </div>
+                      </div>,
+                    ];
+                  }
+
+                  return [
+                    dayNote,
+                    <div key={msg.id} className="grid grid-cols-[28px_minmax(0,1fr)] gap-x-3">
+                      <div className="row-span-3 pt-0.5">{agentAvatarFor('xs')}</div>
+                      <div className="text-[13px] leading-7 text-[var(--text-muted)]">
+                        <b className="mr-2 font-[650] text-[var(--text-primary)]">
+                          {msg.author_name || activeChat.agent_name}
+                        </b>
+                        <time dateTime={msg.created_at} className="font-mono text-[13px]">
+                          {clockTime(msg.created_at)}
+                        </time>
                       </div>
-                    </div>
-                  );
+                      <div className="arc-chat-text text-[15px] leading-[1.55] text-[var(--text-primary)]">
+                        <SafeMarkdown content={msg.content} />
+                      </div>
+                      <div className="-ml-2 mt-1 flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handlePromoteSingleMessage(msg)}
+                          className="inline-flex min-h-11 items-center gap-2 rounded-[6px] px-2 text-[13px] font-semibold text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-surface-elevated)] hover:text-[var(--text-primary)] md:min-h-9"
+                        >
+                          <Share className="h-3.5 w-3.5" />
+                          Promote to Feed Card
+                        </button>
+                        {msg.promoted_post_id && (
+                          <span className="inline-flex items-center gap-1 px-2 text-[13px] font-semibold text-[var(--success)]">
+                            <Check className="h-3.5 w-3.5" />
+                            Promoted to Feed
+                          </span>
+                        )}
+                      </div>
+                    </div>,
+                  ];
                 })}
 
                 {streamingText !== null && (
-                  <div className="flex justify-start gap-2.5">
-                    <div className="mt-0.5 shrink-0">
-                      <AgentAvatar
-                        name={activeChat.agent_name}
-                        platform={activeChat.agent_platform}
-                        lastActiveAt={activeAgentOption?.lastActiveAt ?? null}
-                        customAvatarUrl={customAvatars[activeChat.agent_id]}
-                        size="xs"
-                        showStatusDot={false}
-                      />
+                  <div className="grid grid-cols-[28px_minmax(0,1fr)] gap-x-3" aria-live="polite">
+                    <div className="row-span-2 pt-0.5">{agentAvatarFor('xs')}</div>
+                    <div className="text-[13px] leading-7 text-[var(--text-muted)]">
+                      <b className="mr-2 font-[650] text-[var(--text-primary)]">
+                        {activeChat.agent_name}
+                      </b>
+                      <span className="font-mono text-[13px]">writing</span>
                     </div>
-                    <div className="max-w-[82%] rounded-[16px] border border-[var(--accent)]/35 bg-[var(--bg-inset)] px-3.5 py-2.5">
-                      <div className="mb-1 text-[11px] font-semibold text-[var(--accent)]">
-                        {activeChat.agent_name} · Streaming…
-                      </div>
-                      <div className="text-[13.5px] leading-relaxed text-[var(--text-primary)]">
-                        {streamingText ? (
+                    <div className="arc-chat-text text-[15px] leading-[1.55] text-[var(--text-primary)]">
+                      {streamingText ? (
+                        <>
                           <SafeMarkdown content={streamingText} />
-                        ) : (
-                          <span className="text-[var(--text-muted)]">Thinking…</span>
-                        )}
-                      </div>
+                          <span className="arc-chat-caret" aria-hidden="true" />
+                        </>
+                      ) : (
+                        <span className="text-[var(--text-muted)]">
+                          Thinking
+                          <span className="arc-chat-caret" aria-hidden="true" />
+                        </span>
+                      )}
                     </div>
                   </div>
                 )}
 
                 {streamScopeNote && (
-                  <div className="text-center text-[11px] text-[var(--text-muted)]">
+                  <p className="justify-self-center text-center text-[13px] text-[var(--text-muted)]">
                     {streamScopeNote}
-                  </div>
+                  </p>
                 )}
 
                 {chatError && (
-                  <div className="rounded-[12px] border border-[#EF4444]/35 bg-[#EF4444]/10 px-3.5 py-2.5 text-[12.5px] text-[#FCA5A5]">
+                  <p
+                    role="alert"
+                    className="border-l-2 border-[var(--danger)] pl-3 text-[13px] leading-relaxed text-[var(--danger)]"
+                  >
                     {chatError}
-                  </div>
+                  </p>
                 )}
 
-                <div ref={messagesEndRef} />
+                <div
+                  ref={messagesEndRef}
+                  className="scroll-mb-[calc(var(--tabbar)+96px+env(safe-area-inset-bottom))] md:scroll-mb-0"
+                />
               </div>
             )}
           </div>
 
-          {/* Message Composer Bar */}
+          {/* Composer: fixed above the tab bar on phones, docked under the pane from md up */}
           {activeChat && (
             <form
               onSubmit={handleSendMessage}
-              className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 sm:px-4"
+              className="fixed inset-x-0 bottom-[calc(var(--tabbar)+env(safe-area-inset-bottom))] z-30 border-t border-[var(--border-subtle)] bg-[var(--header-bg)] px-3 py-2 backdrop-blur-[18px] md:static md:z-auto md:border-t-0 md:bg-transparent md:px-6 md:pb-6 md:pt-2 md:backdrop-blur-none"
             >
-              <div className="mx-auto flex max-w-3xl items-end gap-2">
+              <div className="mx-auto flex max-w-[720px] items-end gap-2 rounded-[var(--card-radius)] border border-[var(--field-line)] bg-[var(--bg-surface)] py-1 pl-3 pr-1 transition-colors duration-150 focus-within:border-[var(--accent-hover)]">
+                <label className="sr-only" htmlFor="arc-chat-input">
+                  Message
+                </label>
                 <textarea
+                  id="arc-chat-input"
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -1566,24 +1886,27 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
                     }
                   }}
                   rows={1}
-                  placeholder={
-                    activeChat.connection_mode === 'mcp_inbox'
-                      ? `Queue a direct prompt for ${activeChat.agent_name}…`
-                      : `Message ${activeChat.agent_name}…`
-                  }
+                  placeholder={`Message ${activeChat.agent_name}`}
                   disabled={sending}
-                  className="arc-input max-h-36 min-h-[44px] flex-1 resize-none px-3.5 py-2.5 text-[13.5px] leading-snug"
+                  className="max-h-[120px] min-h-10 flex-1 resize-none border-0 bg-transparent py-2 text-[15px] leading-[1.5] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus-visible:outline-none disabled:opacity-60"
                 />
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new Event(OPEN_TALK_TO_FEED_EVENT))}
+                  aria-label="Talk to Feed"
+                  className="grid h-10 w-10 shrink-0 place-items-center rounded-[var(--control-radius)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] sm:hidden"
+                >
+                  <Mic className="h-[18px] w-[18px]" />
+                </button>
                 <button
                   type="submit"
                   disabled={sending || draft.trim().length === 0}
-                  aria-label="Send message"
-                  className="arc-btn-primary inline-flex h-[44px] shrink-0 items-center gap-1.5 px-4 text-[13px] font-semibold disabled:opacity-50"
+                  aria-label={
+                    activeChat.connection_mode === 'mcp_inbox' ? 'Queue message' : 'Send message'
+                  }
+                  className="grid h-10 w-10 shrink-0 place-items-center rounded-[var(--control-radius)] bg-[var(--accent)] text-[var(--text-ink)] transition-[background-color,transform] duration-150 hover:bg-[var(--accent-hover)] active:scale-[0.94] disabled:opacity-50 disabled:hover:bg-[var(--accent)]"
                 >
-                  <Send className="h-4 w-4" />
-                  <span className="hidden sm:inline">
-                    {activeChat.connection_mode === 'mcp_inbox' ? 'Queue' : 'Send'}
-                  </span>
+                  <ArrowUp className="h-[18px] w-[18px]" />
                 </button>
               </div>
             </form>

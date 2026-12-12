@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# arcfeed-deploy: deploy GitHub's main to Cloud Run. See scripts/arcfeed-deploy.mjs for flags and exit codes.
+exec node "$(cd "$(dirname "$0")" && pwd)/arcfeed-deploy.mjs" "$@"

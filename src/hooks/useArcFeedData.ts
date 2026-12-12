@@ -153,6 +153,11 @@ function sanitizeVoiceSettings(input: VoiceSettings): VoiceSettings {
   };
 }
 
+
+export type GithubMirrorResult =
+  | { ok: true; number: number; url: string }
+  | { ok: false; message: string };
+
 export function useArcFeedData() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -598,6 +603,9 @@ export function useArcFeedData() {
               status: (raw.status === 'resolved' ? 'resolved' : 'open') as IssueReportStatus,
               sanitized: Boolean(raw.sanitized),
               created_at: toIsoString(raw.created_at) ?? new Date().toISOString(),
+              github_issue_number:
+                typeof raw.github_issue_number === 'number' ? raw.github_issue_number : null,
+              github_issue_url: typeof raw.github_issue_url === 'string' ? raw.github_issue_url : null,
             };
           })
           .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
@@ -625,6 +633,41 @@ export function useArcFeedData() {
       unsubIssueReports();
     };
   }, [authReady, uid]);
+
+  // Helper: post a saved report to GitHub issues (server holds the token) and store the link.
+  const mirrorReportToGithub = useCallback(
+    async (
+      report: Omit<IssueReportRecord, 'created_at'>,
+      ownerConfirmed = false,
+    ): Promise<GithubMirrorResult> => {
+      if (!user) return { ok: false, message: 'Sign in required.' };
+      try {
+        const idToken = await user.getIdToken();
+        const resp = await fetch('/api/issues/github', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+          body: JSON.stringify({ report, owner_confirmed: ownerConfirmed }),
+        });
+        const json = (await resp.json().catch(() => ({}))) as {
+          number?: number;
+          url?: string;
+          error?: string;
+        };
+        if (!resp.ok || typeof json.number !== 'number' || typeof json.url !== 'string') {
+          return { ok: false, message: json.error || `GitHub sync failed (${resp.status}).` };
+        }
+        await updateDoc(doc(db, 'issue_reports', report.id), {
+          github_issue_number: json.number,
+          github_issue_url: json.url,
+        });
+        return { ok: true, number: json.number, url: json.url };
+      } catch (err) {
+        console.warn('[ArcFeed] GitHub issue sync failed:', err);
+        return { ok: false, message: 'Could not reach the server.' };
+      }
+    },
+    [user],
+  );
 
   // Helper: Flush external agent mutations received from /api/v1/* or /mcp into Firestore
   const applyPendingMutations = useCallback(
@@ -765,6 +808,7 @@ export function useArcFeedData() {
               created_at: serverTimestamp(),
             });
             ackIds.push(mut.id);
+            void mirrorReportToGithub({ ...r, user_id: user.uid });
           }
         } catch (err) {
           console.error('[ArcFeedBridge] Failed to flush mutation:', mut.id, err);
@@ -2102,28 +2146,41 @@ export function useArcFeedData() {
         throw new Error('Title and technical description are required.');
       }
       const id = generateDocId('iss');
+      const record = {
+        id,
+        user_id: user.uid,
+        reporter_type: 'user' as const,
+        reporter_id: user.uid,
+        reporter_name: (user.displayName || 'You').slice(0, 80),
+        category: input.category,
+        severity: input.severity,
+        title: cleanTitle,
+        description: cleanDesc,
+        endpoint_or_tool: cleanEndpoint || null,
+        http_status: null,
+        repro_steps: cleanRepro,
+        status: 'open' as const,
+        sanitized: true,
+      };
       try {
-        await setDoc(doc(db, 'issue_reports', id), {
-          user_id: user.uid,
-          reporter_type: 'user',
-          reporter_id: user.uid,
-          reporter_name: (user.displayName || 'You').slice(0, 80),
-          category: input.category,
-          severity: input.severity,
-          title: cleanTitle,
-          description: cleanDesc,
-          endpoint_or_tool: cleanEndpoint || null,
-          http_status: null,
-          repro_steps: cleanRepro,
-          status: 'open',
-          sanitized: true,
-          created_at: serverTimestamp(),
-        });
+        const { id: _docId, ...fields } = record;
+        await setDoc(doc(db, 'issue_reports', id), { ...fields, created_at: serverTimestamp() });
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `issue_reports/${id}`);
       }
+      return mirrorReportToGithub(record);
     },
-    [user],
+    [user, mirrorReportToGithub],
+  );
+
+  const sendIssueReportToGithub = useCallback(
+    async (reportId: string): Promise<GithubMirrorResult> => {
+      const report = issueReports.find((r) => r.id === reportId);
+      if (!report) return { ok: false, message: 'Report not found.' };
+      // The owner pressed "Post to GitHub", which also releases agent reports held for review.
+      return mirrorReportToGithub(report, true);
+    },
+    [issueReports, mirrorReportToGithub],
   );
 
   const toggleIssueReportStatus = useCallback(
@@ -2133,6 +2190,18 @@ export function useArcFeedData() {
         await updateDoc(doc(db, 'issue_reports', reportId), { status: nextStatus });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `issue_reports/${reportId}`);
+        return;
+      }
+      // Keep the GitHub issue in step: resolve closes it, reopen opens it.
+      try {
+        const idToken = await user.getIdToken();
+        await fetch('/api/issues/github/state', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+          body: JSON.stringify({ report_id: reportId, status: nextStatus }),
+        });
+      } catch (err) {
+        console.warn('[ArcFeed] GitHub issue state sync failed:', err);
       }
     },
     [user],
@@ -2204,6 +2273,7 @@ export function useArcFeedData() {
     createUserIssueReport,
     toggleIssueReportStatus,
     deleteIssueReport,
+    sendIssueReportToGithub,
     updatePreferences,
     updateVoiceSettings,
     updateAccessControl,

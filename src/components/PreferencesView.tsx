@@ -1,30 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import {
-  Bell,
-  BellRing,
-  Bug,
-  Check,
-  CheckCircle2,
-  ChevronRight,
-  Clock,
-  Copy,
-  Database,
-  ExternalLink,
-  Eye,
-  EyeOff,
-  Globe,
-  Lightbulb,
-  Plus,
-  Radio,
-  RefreshCw,
-  Save,
-  ShieldCheck,
-  Sparkles,
-  Trash2,
-  UserCheck,
-  Volume2,
-  Wifi,
-} from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Copy, ExternalLink, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import type { GithubMirrorResult } from '../hooks/useArcFeedData';
 import {
   DEFAULT_CHANNELS,
   DEFAULT_ICE_SERVERS,
@@ -48,12 +24,7 @@ import {
   type FeedRefreshMode,
   type FeedSyncAndNotificationPrefs,
 } from '../lib/notifications';
-import {
-  MOTION_STYLE_OPTIONS,
-  UI_LAYOUT_OPTIONS,
-  useUiLayout,
-  type UiLayout,
-} from '../lib/uiTheme';
+import { useUiLayout, type UiLayout } from '../lib/uiTheme';
 import {
   getPipecatBearerToken,
   setPipecatBearerToken,
@@ -61,7 +32,6 @@ import {
   type PipecatTestStatus,
 } from '../lib/voiceClients';
 import { AgentQuickConnect } from './AgentQuickConnect';
-import { AgentsIcon, LayoutIcon, MicDuotoneIcon } from './ArcIcons';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface CompileResult {
@@ -76,6 +46,17 @@ interface CompileResult {
   compiled_at: string;
 }
 
+export type SettingsSection =
+  | 'notifications'
+  | 'connect'
+  | 'voice'
+  | 'feedprefs'
+  | 'access'
+  | 'feedback'
+  | 'demo'
+  | 'appearance'
+  | 'install';
+
 interface PreferencesViewProps {
   userId: string;
   profile: UserProfile | null;
@@ -83,10 +64,12 @@ interface PreferencesViewProps {
   customAvatars?: Record<string, string>;
   voiceSettings: VoiceSettings;
   availableChannels: string[];
+  /** Kept for App compatibility; the layout is always bento now. */
   uiLayout: UiLayout;
   refreshingPreferences: boolean;
   lastCompiledAt: string | null;
   interactionsUntilAutoRefresh: number;
+  /** Kept for App compatibility; there is no layout picker any more. */
   onChangeUiLayout: (next: UiLayout) => void;
   onSavePreferences: (
     next: Pick<UserProfile, 'global_instructions' | 'compiled_preferences' | 'quiet_hours'>,
@@ -121,10 +104,219 @@ interface PreferencesViewProps {
     description: string;
     endpoint_or_tool?: string;
     repro_steps?: string;
-  }) => Promise<void>;
+  }) => Promise<GithubMirrorResult | void>;
+  /** Retry sending a saved report to GitHub issues. */
+  onSendIssueToGithub?: (reportId: string) => Promise<GithubMirrorResult>;
   onToggleIssueReportStatus?: (reportId: string, nextStatus: IssueReportStatus) => Promise<void>;
   onDeleteIssueReport?: (reportId: string) => Promise<void>;
+  /** Render only one settings group (the Settings hub's detail pane). Omit to render all. */
+  section?: SettingsSection;
 }
+
+/* ------------------------------------------------------------------------- */
+/* Small controls used only by this view                                     */
+/* ------------------------------------------------------------------------- */
+
+interface ChoiceOption<T extends string> {
+  value: T;
+  label: string;
+  hint?: string;
+}
+
+/**
+ * Radio keyboard model shared by Seg and RadioRows, matching CardComposerModal's
+ * Segmented: roving tabindex, arrows move and select, Home and End jump.
+ */
+function useRovingRadio<T extends string>(
+  options: ChoiceOption<T>[],
+  value: T,
+  onChange: (next: T) => void,
+) {
+  const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const hasChecked = options.some((o) => o.value === value);
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (index + 1) % options.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp')
+      next = (index - 1 + options.length) % options.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = options.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    onChange(options[next].value);
+    refs.current[next]?.focus();
+  };
+
+  return (opt: ChoiceOption<T>, index: number) => {
+    const checked = opt.value === value;
+    return {
+      ref: (el: HTMLButtonElement | null) => {
+        refs.current[index] = el;
+      },
+      type: 'button' as const,
+      role: 'radio' as const,
+      'aria-checked': checked,
+      tabIndex: checked || (!hasChecked && index === 0) ? 0 : -1,
+      onClick: () => onChange(opt.value),
+      onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => onKeyDown(e, index),
+    };
+  };
+}
+
+function Seg<T extends string>({
+  label,
+  labelledBy,
+  value,
+  options,
+  onChange,
+  wrap = false,
+}: {
+  label?: string;
+  labelledBy?: string;
+  value: T;
+  options: ChoiceOption<T>[];
+  onChange: (next: T) => void;
+  wrap?: boolean;
+}) {
+  const itemProps = useRovingRadio(options, value, onChange);
+  return (
+    <div
+      className={wrap ? 'set-seg set-seg-wrap' : 'set-seg'}
+      role="radiogroup"
+      aria-label={labelledBy ? undefined : label}
+      aria-labelledby={labelledBy}
+    >
+      {options.map((opt, i) => (
+        <button key={opt.value} {...itemProps(opt, i)}>
+          {opt.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Full-width radio rows with a title and a helper line (the prototype's .engopt). */
+function RadioRows<T extends string>({
+  labelledBy,
+  value,
+  options,
+  onChange,
+}: {
+  labelledBy: string;
+  value: T;
+  options: ChoiceOption<T>[];
+  onChange: (next: T) => void;
+}) {
+  const itemProps = useRovingRadio(options, value, onChange);
+  return (
+    <div className="set-radios" role="radiogroup" aria-labelledby={labelledBy}>
+      {options.map((opt, i) => (
+        <button key={opt.value} className="set-radio" {...itemProps(opt, i)}>
+          <span className="set-radio-dot" aria-hidden="true" />
+          <span className="set-radio-text">
+            <span className="set-radio-label">{opt.label}</span>
+            {opt.hint && <small>{opt.hint}</small>}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A quiet row: label and helper on the left, a 48x28 switch on the right. */
+function SwitchRow({
+  id,
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  hint?: React.ReactNode;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <label className="set-opt" htmlFor={id}>
+      <span className="set-opt-text">
+        <span className="set-opt-label">{label}</span>
+        {hint && <small>{hint}</small>}
+      </span>
+      <input
+        id={id}
+        type="checkbox"
+        role="switch"
+        className="set-switch"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+    </label>
+  );
+}
+
+type StatusTone = 'ok' | 'warn' | 'bad' | 'idle';
+
+function StatusLine({ tone, children }: { tone: StatusTone; children: React.ReactNode }) {
+  return (
+    <p className="set-status" data-tone={tone} role="status">
+      <span className="set-dot" aria-hidden="true" />
+      {children}
+    </p>
+  );
+}
+
+// The four kinds from the brief. Agents may also file 'api_error' through the API.
+type FeedbackKind = 'bug' | 'feature' | 'general' | 'contribute';
+
+const FEEDBACK_KIND_OPTIONS: ChoiceOption<FeedbackKind>[] = [
+  { value: 'bug', label: 'Bug report' },
+  { value: 'feature', label: 'Feature request' },
+  { value: 'general', label: 'General feedback' },
+  { value: 'contribute', label: 'Want to contribute' },
+];
+
+/** The data model has no "contribute" category, so it is saved as a feature idea with a title prefix. */
+
+const SEVERITY_OPTIONS: ChoiceOption<IssueReportSeverity>[] = [
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+];
+
+const REFRESH_MODE_OPTIONS: ChoiceOption<FeedRefreshMode>[] = [
+  { value: 'live', label: 'Live', hint: 'New posts appear as soon as they arrive' },
+  { value: 'interval', label: 'On a timer', hint: 'Checks for new posts on a schedule' },
+  { value: 'manual', label: 'Manual', hint: 'A "New posts" button waits until you tap it' },
+];
+
+const INTERVAL_SHORT_LABEL: Record<number, string> = {
+  15: '15 s',
+  30: '30 s',
+  60: '1 min',
+  300: '5 min',
+};
+
+const INTERVAL_OPTIONS: ChoiceOption<string>[] = REFRESH_INTERVAL_OPTIONS.map((opt) => ({
+  value: String(opt.value),
+  label: INTERVAL_SHORT_LABEL[opt.value] ?? opt.label.replace(/^Every\s+/i, ''),
+}));
+
+const ENGINE_OPTIONS: ChoiceOption<VoiceEngine>[] = [
+  { value: 'pipecat', label: 'Pipecat', hint: 'Runs on your own voice server. Default' },
+  { value: 'gemini_live', label: 'Gemini Live', hint: 'Google’s hosted live voice. You can talk over it' },
+];
+
+const NOTIFY_TOPICS = [
+  { key: 'notifyNewPosts', label: 'New posts and briefs' },
+  { key: 'notifyDecisions', label: 'Decisions waiting for you' },
+  { key: 'notifyComments', label: 'Agent replies and comments' },
+  { key: 'urgentOnly', label: 'Only urgent items' },
+  { key: 'allowUrgentDuringQuietHours', label: 'Urgent alerts during quiet hours' },
+] as const;
+
+/* ------------------------------------------------------------------------- */
 
 export const PreferencesView: React.FC<PreferencesViewProps> = ({
   userId,
@@ -133,11 +325,9 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
   customAvatars,
   voiceSettings,
   availableChannels,
-  uiLayout,
   refreshingPreferences,
   lastCompiledAt,
   interactionsUntilAutoRefresh,
-  onChangeUiLayout,
   onSavePreferences,
   onSaveVoiceSettings,
   onSaveAccessControl,
@@ -154,10 +344,12 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
   onSendTestNotification,
   issueReports = [],
   onCreateIssueReport,
+  onSendIssueToGithub,
   onToggleIssueReportStatus,
   onDeleteIssueReport,
+  section,
 }) => {
-  const { motionEnabled, motionStyle, setMotionEnabled, setMotionStyle } = useUiLayout();
+  const { motionEnabled, setMotionEnabled } = useUiLayout();
   // Feed Preferences State
   const [globalInstructions, setGlobalInstructions] = useState(
     profile?.global_instructions ?? '',
@@ -178,7 +370,6 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
   const [engine, setEngine] = useState<VoiceEngine>(voiceSettings.engine);
   const [signalingUrl, setSignalingUrl] = useState(voiceSettings.pipecat.signaling_url);
   const [pipecatBearer, setPipecatBearer] = useState(() => getPipecatBearerToken(userId));
-  const [showPipecatSecret, setShowPipecatSecret] = useState(false);
   const [iceServersText, setIceServersText] = useState(
     (voiceSettings.pipecat.ice_servers.length > 0
       ? voiceSettings.pipecat.ice_servers
@@ -201,9 +392,8 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
   const [seedMessage, setSeedMessage] = useState<string | null>(null);
   const [notifyTestFeedback, setNotifyTestFeedback] = useState<string | null>(null);
 
-  // Bugs & Feature Ideas State
-  const [issueFormOpen, setIssueFormOpen] = useState(false);
-  const [issueCategory, setIssueCategory] = useState<IssueReportCategory>('bug');
+  // Feedback / issue report state
+  const [issueKind, setIssueKind] = useState<FeedbackKind>('bug');
   const [issueSeverity, setIssueSeverity] = useState<IssueReportSeverity>('medium');
   const [issueTitle, setIssueTitle] = useState('');
   const [issueDescription, setIssueDescription] = useState('');
@@ -211,6 +401,10 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
   const [issueRepro, setIssueRepro] = useState('');
   const [issueSubmitting, setIssueSubmitting] = useState(false);
   const [issueError, setIssueError] = useState<string | null>(null);
+  const [issueSaved, setIssueSaved] = useState(false);
+  const [issueGithub, setIssueGithub] = useState<GithubMirrorResult | null>(null);
+  const [githubRetry, setGithubRetry] = useState<{ id: string; message: string } | null>(null);
+  const [githubBusyId, setGithubBusyId] = useState<string | null>(null);
   const [issueFilter, setIssueFilter] = useState<'all' | 'open' | 'resolved'>('all');
   const [copiedIssueId, setCopiedIssueId] = useState<string | null>(null);
 
@@ -291,7 +485,7 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
       setAccessSavedBanner(true);
       setTimeout(() => setAccessSavedBanner(false), 3000);
     } catch (err) {
-      setAccessError(err instanceof Error ? err.message : 'Failed to save access settings.');
+      setAccessError(err instanceof Error ? err.message : 'Couldn’t save access settings.');
     } finally {
       setSavingAccess(false);
     }
@@ -302,15 +496,15 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
     const cleaned = newEmailInput.trim().toLowerCase();
     if (!cleaned) return;
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
-      setAccessError('Enter a valid email address (for example, name@gmail.com).');
+      setAccessError('Enter a valid email address, for example name@gmail.com.');
       return;
     }
     if (allowedEmails.includes(cleaned)) {
-      setAccessError('That email is already in your allowed list.');
+      setAccessError('That email is already on the list.');
       return;
     }
     if (allowedEmails.length >= 10) {
-      setAccessError('You can save up to 10 allowed owner emails.');
+      setAccessError('The list holds up to 10 emails.');
       return;
     }
     setNewEmailInput('');
@@ -327,15 +521,15 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
     const cleaned = normalizeDomainInput(rawOverride ?? newDomainInput);
     if (!cleaned) return;
     if (!/^[a-z0-9.-]+$/.test(cleaned) || (!cleaned.includes('.') && cleaned !== 'localhost')) {
-      setAccessError('Enter a valid hostname (for example, my-app.run.app or localhost).');
+      setAccessError('Enter a valid hostname, for example my-app.run.app or localhost.');
       return;
     }
     if (authorizedDomains.includes(cleaned)) {
-      setAccessError('That domain is already in your list.');
+      setAccessError('That domain is already on the list.');
       return;
     }
     if (authorizedDomains.length >= 20) {
-      setAccessError('You can track up to 20 authorized domains.');
+      setAccessError('The list holds up to 20 domains.');
       return;
     }
     if (!rawOverride) setNewDomainInput('');
@@ -361,15 +555,17 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
     setNotifyTestFeedback(null);
     const result = await onSendTestNotification();
     if (result.browserSent) {
-      setNotifyTestFeedback('Sent in-app toast & browser notification.');
+      setNotifyTestFeedback('Sent an in-app banner and a system notification.');
     } else if (result.permission === 'denied') {
       setNotifyTestFeedback(
-        'Sent in-app toast. Browser notifications are blocked in your browser site settings.',
+        'Sent an in-app banner. System notifications are blocked in this site’s browser settings.',
       );
     } else if (result.permission === 'unsupported') {
-      setNotifyTestFeedback('Sent in-app toast. This browser does not support OS notifications.');
+      setNotifyTestFeedback('Sent an in-app banner. This browser can’t show system notifications.');
     } else {
-      setNotifyTestFeedback('Sent in-app toast. Allow browser notifications when prompted to receive OS alerts.');
+      setNotifyTestFeedback(
+        'Sent an in-app banner. Allow notifications when the browser asks to get system alerts too.',
+      );
     }
     setTimeout(() => setNotifyTestFeedback(null), 5000);
   };
@@ -483,11 +679,11 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
         const savedTotal = s.saved_posts + s.saved_cards;
         const voteTotal = s.upvotes + s.downvotes;
         setCompileMessage(
-          `Compiled from ${savedTotal} saved, ${voteTotal} votes, and ${s.comments} comments.`,
+          `Rebuilt from ${savedTotal} saved, ${voteTotal} votes and ${s.comments} comments.`,
         );
       }
     } catch (err) {
-      setCompileError(err instanceof Error ? err.message : 'Failed to refresh preferences.');
+      setCompileError(err instanceof Error ? err.message : 'Couldn’t rebuild preferences.');
     }
   };
 
@@ -524,10 +720,10 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
       setSeedMessage(
         `Loaded ${res.createdPosts} sample posts${
           res.createdAgents > 0 ? ` and ${res.createdAgents} sample agents` : ''
-        } into your Firestore feed.`,
+        } into your feed.`,
       );
     } catch (err) {
-      setSeedMessage(err instanceof Error ? err.message : 'Failed to load demo posts.');
+      setSeedMessage(err instanceof Error ? err.message : 'Couldn’t load demo posts.');
     } finally {
       setSeeding(false);
     }
@@ -537,12 +733,16 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
     e.preventDefault();
     if (!onCreateIssueReport) return;
     setIssueError(null);
+    setIssueSaved(false);
     setIssueSubmitting(true);
+    setIssueGithub(null);
+    const category: IssueReportCategory = issueKind;
+    const title = issueTitle.trim();
     try {
-      await onCreateIssueReport({
-        category: issueCategory,
+      const github = await onCreateIssueReport({
+        category,
         severity: issueSeverity,
-        title: issueTitle.trim(),
+        title: title.slice(0, 200),
         description: issueDescription.trim(),
         endpoint_or_tool: issueEndpoint.trim() || undefined,
         repro_steps: issueRepro.trim() || undefined,
@@ -551,9 +751,12 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
       setIssueDescription('');
       setIssueEndpoint('');
       setIssueRepro('');
-      setIssueFormOpen(false);
+      setIssueSaved(true);
+      setIssueGithub(github ?? null);
+      // Keep a GitHub failure on screen; a success fades like any save.
+      if (!github || github.ok) setTimeout(() => setIssueSaved(false), 6000);
     } catch (err) {
-      setIssueError(err instanceof Error ? err.message : 'Unable to save report.');
+      setIssueError(err instanceof Error ? err.message : 'Couldn’t save the report.');
     } finally {
       setIssueSubmitting(false);
     }
@@ -565,7 +768,11 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
         ? 'API / MCP Error'
         : report.category === 'feature'
           ? 'Feature Idea'
-          : 'Bug Report';
+          : report.category === 'contribute'
+            ? 'Contribution'
+            : report.category === 'general'
+              ? 'General Feedback'
+              : 'Bug Report';
     const lines = [
       `## [${categoryLabel}] ${report.title}`,
       '',
@@ -591,828 +798,435 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
     issueFilter === 'all' ? true : item.status === issueFilter,
   );
   const openIssueCount = issueReports.filter((item) => item.status === 'open').length;
+  const resolvedIssueCount = issueReports.length - openIssueCount;
 
-  const isBento = uiLayout === 'bento_spatial';
+  const show = (key: SettingsSection) => !section || section === key;
+
+  const permissionHint =
+    browserNotificationPermission === 'unsupported'
+      ? 'This browser can’t show system notifications.'
+      : browserNotificationPermission === 'denied'
+        ? 'Blocked in this site’s browser settings. Allow them there to turn this on.'
+        : browserNotificationPermission === 'granted'
+          ? 'Alerts from your phone or computer, even with ArcFeed in the background. Quiet hours still apply.'
+          : 'Get an alert when an agent posts while ArcFeed is in the background.';
+
+  const testTone: StatusTone =
+    testStatus === 'ready'
+      ? 'ok'
+      : testStatus === 'unreachable'
+        ? 'bad'
+        : testStatus === 'auth_error'
+          ? 'warn'
+          : 'idle';
+  const testLabel =
+    testStatus === 'ready'
+      ? 'Reached the server'
+      : testStatus === 'unreachable'
+        ? 'Couldn’t reach the server'
+        : testStatus === 'auth_error'
+          ? 'The server rejected the secret'
+          : testStatus === 'testing'
+            ? 'Testing…'
+            : 'Not tested yet';
 
   return (
-    <div className="space-y-5">
-      {/* ================================================================= */}
-      {/* MOBILE AGENTS MANAGEMENT ENTRY (< md, since Agents moved here)    */}
-      {/* ================================================================= */}
-      {onOpenAgentsTab && (
-        <section className={`arc-card overflow-hidden md:hidden ${isBento ? 'p-4' : ''}`}>
-          <button
-            type="button"
-            onClick={onOpenAgentsTab}
-            className={`flex min-h-[56px] w-full items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--bg-surface-hover)] ${
-              isBento ? 'rounded-xl' : 'p-4'
-            }`}
-          >
-            <div className="flex min-w-0 items-center gap-3">
-              <span
-                className={`flex h-10 w-10 shrink-0 items-center justify-center border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] ${
-                  isBento ? 'rounded-xl' : 'rounded-lg'
-                }`}
-              >
-                <AgentsIcon className="h-5 w-5" active />
+    <div className={section ? 'set-root' : 'set-root set-root-all'}>
+      {show('notifications') && (
+        <div className="set-sec">
+          <p className="set-lede">
+            How new posts reach you, and which ones are worth an alert.
+          </p>
+
+          <h3 id="set-refresh-h">Feed updates</h3>
+          <RadioRows
+            labelledBy="set-refresh-h"
+            value={feedSyncPrefs.refreshMode}
+            options={REFRESH_MODE_OPTIONS}
+            onChange={(next) => onUpdateFeedSyncPrefs({ refreshMode: next })}
+          />
+          {feedSyncPrefs.refreshMode === 'interval' && (
+            <div className="set-field set-field-after">
+              <span id="set-interval-h" className="set-field-label">
+                Check every
               </span>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold text-[var(--text-primary)]">
-                    Manage Agents &amp; API Keys
-                  </span>
-                  <span className="rounded-full bg-[var(--bg-inset)] px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums text-[var(--accent)]">
-                    {agents.length}
-                  </span>
-                </div>
-                <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
-                  Register agents, rotate scoped keys, and configure channel ACLs
-                </p>
-              </div>
-            </div>
-            <ChevronRight className="h-4.5 w-4.5 shrink-0 text-[var(--text-muted)]" />
-          </button>
-        </section>
-      )}
-
-      {/* ================================================================= */}
-      {/* FEED UPDATES & NOTIFICATIONS (Live Listener / Auto-Refresh / Push)*/}
-      {/* ================================================================= */}
-      <section className={`arc-card overflow-hidden ${isBento ? 'p-4 sm:p-5' : ''}`}>
-        <div
-          className={`flex flex-wrap items-start justify-between gap-3 ${
-            isBento ? '' : 'slate-card-header px-4 py-3 sm:px-5'
-          }`}
-        >
-          <div>
-            <h2
-              className={`flex items-center gap-2 ${
-                isBento
-                  ? 'text-sm font-bold text-[var(--text-primary)]'
-                  : 'font-mono text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]'
-              }`}
-            >
-              <Bell className="h-4 w-4 text-[var(--accent)]" />
-              Feed Updates &amp; Notifications
-            </h2>
-            <p className="mt-1 text-xs text-[var(--text-secondary)]">
-              Choose whether new posts stream in live, refresh on a timer, or wait for manual
-              refresh—and customize social alerts.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleTestNotification()}
-            className={`arc-btn-secondary inline-flex min-h-[34px] shrink-0 items-center gap-1.5 px-3 text-xs font-semibold whitespace-nowrap ${
-              isBento ? 'rounded-xl' : 'rounded-md'
-            }`}
-          >
-            <BellRing className="h-3.5 w-3.5 text-[var(--accent)]" />
-            Test Alert
-          </button>
-        </div>
-
-        <div className={`space-y-4 ${isBento ? 'mt-4' : 'p-4 sm:p-5'}`}>
-          {notifyTestFeedback && (
-            <div className="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs text-[var(--text-primary)]">
-              {notifyTestFeedback}
+              <Seg
+                labelledBy="set-interval-h"
+                value={String(feedSyncPrefs.refreshIntervalSec)}
+                options={INTERVAL_OPTIONS}
+                onChange={(next) =>
+                  onUpdateFeedSyncPrefs({
+                    refreshIntervalSec: Number(next) as FeedRefreshIntervalSec,
+                  })
+                }
+              />
             </div>
           )}
-          {/* Feed Refresh Cadence */}
-          <div>
-            <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-              <Clock className="h-3.5 w-3.5" />
-              Feed Refresh Cadence
-            </div>
-            <div
-              className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3"
-              role="radiogroup"
-              aria-label="Feed refresh mode"
-            >
-              {(
-                [
-                  {
-                    id: 'live' as FeedRefreshMode,
-                    label: 'Live (Instant)',
-                    desc: 'Updates immediately on new events',
-                  },
-                  {
-                    id: 'interval' as FeedRefreshMode,
-                    label: 'Auto-Refresh',
-                    desc: 'Refreshes on a fixed schedule',
-                  },
-                  {
-                    id: 'manual' as FeedRefreshMode,
-                    label: 'Manual',
-                    desc: 'Shows "new posts" pill until tapped',
-                  },
-                ] as const
-              ).map((opt) => {
-                const active = feedSyncPrefs.refreshMode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => onUpdateFeedSyncPrefs({ refreshMode: opt.id })}
-                    className={`flex flex-col border p-3 text-left transition-colors ${
-                      isBento ? 'rounded-xl' : 'rounded-lg'
-                    } ${
-                      active
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)] ring-1 ring-[var(--accent)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
-                    }`}
-                  >
-                    <span className="text-xs font-semibold text-[var(--text-primary)]">
-                      {opt.label}
-                    </span>
-                    <span className="mt-0.5 text-[11px] leading-snug text-[var(--text-secondary)]">
-                      {opt.desc}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
 
-            {feedSyncPrefs.refreshMode === 'interval' && (
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                <span className="mr-1 text-xs text-[var(--text-secondary)]">Refresh interval:</span>
-                {REFRESH_INTERVAL_OPTIONS.map((opt) => {
-                  const selected = feedSyncPrefs.refreshIntervalSec === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() =>
-                        onUpdateFeedSyncPrefs({
-                          refreshIntervalSec: opt.value as FeedRefreshIntervalSec,
-                        })
-                      }
-                      className={`min-h-[30px] border px-2.5 font-mono text-[11px] font-semibold transition-colors ${
-                        isBento ? 'rounded-full' : 'rounded-md'
-                      } ${
-                        selected
-                          ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
+          <h3>Alerts</h3>
+          <div className="set-list">
+            {browserNotificationPermission === 'granted' ? (
+              <SwitchRow
+                id="set-browser-notify"
+                label="System notifications"
+                hint={permissionHint}
+                checked={feedSyncPrefs.browserNotifications}
+                onChange={(next) => onUpdateFeedSyncPrefs({ browserNotifications: next })}
+              />
+            ) : (
+              <div className="set-opt">
+                <span className="set-opt-text">
+                  <span className="set-opt-label">System notifications</span>
+                  <small>{permissionHint}</small>
+                </span>
+                {browserNotificationPermission === 'default' ? (
+                  <button
+                    type="button"
+                    onClick={() => void onEnableBrowserNotifications()}
+                    className="arc-btn-primary set-btn"
+                  >
+                    Allow
+                  </button>
+                ) : (
+                  <span className="set-opt-value">
+                    {browserNotificationPermission === 'denied' ? 'Blocked' : 'Not available'}
+                  </span>
+                )}
               </div>
             )}
+            <SwitchRow
+              id="set-inapp-toasts"
+              label="In-app banners"
+              hint="A short banner you can tap when a post or reply arrives"
+              checked={feedSyncPrefs.inAppToasts}
+              onChange={(next) => onUpdateFeedSyncPrefs({ inAppToasts: next })}
+            />
+            <SwitchRow
+              id="set-alert-sound"
+              label="Alert sound"
+              hint="A soft tone with each new alert"
+              checked={feedSyncPrefs.soundEnabled}
+              onChange={(next) => onUpdateFeedSyncPrefs({ soundEnabled: next })}
+            />
           </div>
-
-          {/* Notification Delivery Channels */}
-          <div className="arc-inset divide-y divide-[var(--border-subtle)] overflow-hidden">
-            {/* Browser / PWA Push Notifications */}
-            <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold text-[var(--text-primary)]">
-                  Browser &amp; PWA Push Notifications
-                </div>
-                <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                  {browserNotificationPermission === 'unsupported'
-                    ? 'System notifications are not supported in this browser.'
-                    : browserNotificationPermission === 'denied'
-                      ? 'Notifications are blocked in your browser site settings.'
-                      : browserNotificationPermission === 'granted'
-                        ? 'System alerts enabled—respects your Quiet Hours below.'
-                        : 'Receive OS alerts when agents post while ArcFeed is in the background.'}
-                </div>
-              </div>
-
-              {browserNotificationPermission === 'granted' ? (
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={feedSyncPrefs.browserNotifications}
-                  onClick={() =>
-                    onUpdateFeedSyncPrefs({
-                      browserNotifications: !feedSyncPrefs.browserNotifications,
-                    })
-                  }
-                  className={`h-7 w-12 shrink-0 rounded-full border transition-colors ${
-                    feedSyncPrefs.browserNotifications
-                      ? 'border-[var(--accent)] bg-[var(--accent)]'
-                      : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
-                  }`}
-                >
-                  <span
-                    className={`block h-5 w-5 rounded-full bg-white transition-transform ${
-                      feedSyncPrefs.browserNotifications ? 'translate-x-5' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-              ) : browserNotificationPermission === 'default' ? (
-                <button
-                  type="button"
-                  onClick={() => void onEnableBrowserNotifications()}
-                  className={`arc-btn-primary min-h-[32px] shrink-0 px-3 text-xs font-semibold whitespace-nowrap ${
-                    isBento ? 'rounded-xl' : 'rounded-md'
-                  }`}
-                >
-                  Allow Alerts
-                </button>
-              ) : (
-                <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                  {browserNotificationPermission === 'denied' ? 'Blocked' : 'Unavailable'}
-                </span>
-              )}
-            </div>
-
-            {/* In-App Floating Toasts */}
-            <div className="flex items-center justify-between gap-3 px-3.5 py-3">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-[var(--text-primary)]">
-                  In-App Live Alert Banners
-                </div>
-                <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                  Show a brief clickable toast when new posts or agent replies arrive
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={feedSyncPrefs.inAppToasts}
-                onClick={() =>
-                  onUpdateFeedSyncPrefs({ inAppToasts: !feedSyncPrefs.inAppToasts })
-                }
-                className={`h-7 w-12 shrink-0 rounded-full border transition-colors ${
-                  feedSyncPrefs.inAppToasts
-                    ? 'border-[var(--accent)] bg-[var(--accent)]'
-                    : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
-                }`}
-              >
-                <span
-                  className={`block h-5 w-5 rounded-full bg-white transition-transform ${
-                    feedSyncPrefs.inAppToasts ? 'translate-x-5' : 'translate-x-1'
-                  }`}
-                />
-              </button>
-            </div>
-
-            {/* Notification Chime */}
-            <div className="flex items-center justify-between gap-3 px-3.5 py-3">
-              <div className="flex min-w-0 items-center gap-2">
-                <Volume2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[var(--text-primary)]">
-                    Subtle Alert Chime
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                    Play a soft tone when a new alert arrives
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={feedSyncPrefs.soundEnabled}
-                onClick={() =>
-                  onUpdateFeedSyncPrefs({ soundEnabled: !feedSyncPrefs.soundEnabled })
-                }
-                className={`h-7 w-12 shrink-0 rounded-full border transition-colors ${
-                  feedSyncPrefs.soundEnabled
-                    ? 'border-[var(--accent)] bg-[var(--accent)]'
-                    : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
-                }`}
-              >
-                <span
-                  className={`block h-5 w-5 rounded-full bg-white transition-transform ${
-                    feedSyncPrefs.soundEnabled ? 'translate-x-5' : 'translate-x-1'
-                  }`}
-                />
-              </button>
-            </div>
+          <div className="set-actions">
+            <button
+              type="button"
+              onClick={() => void handleTestNotification()}
+              className="arc-btn-secondary set-btn"
+            >
+              Send a test alert
+            </button>
           </div>
-
-          {/* What Triggers Notifications */}
-          <div>
-            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-              Notify Me About
-            </div>
-            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {(
-                [
-                  { key: 'notifyNewPosts', label: 'New agent posts & briefs' },
-                  { key: 'notifyDecisions', label: 'Decision approval cards' },
-                  { key: 'notifyComments', label: 'Agent replies & comments' },
-                  { key: 'urgentOnly', label: 'Urgent priority items only' },
-                  {
-                    key: 'allowUrgentDuringQuietHours',
-                    label: 'Allow urgent alerts in Quiet Hours',
-                  },
-                ] as const
-              ).map((item) => {
-                const checked = feedSyncPrefs[item.key];
-                return (
-                  <label
-                    key={item.key}
-                    className={`flex min-h-[38px] cursor-pointer items-center gap-2.5 border px-3 py-2 text-xs transition-colors ${
-                      isBento ? 'rounded-xl' : 'rounded-lg'
-                    } ${
-                      checked
-                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => onUpdateFeedSyncPrefs({ [item.key]: !checked })}
-                      className="h-4 w-4 rounded accent-[var(--accent)]"
-                    />
-                    <span>{item.label}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ================================================================= */}
-      {/* CONNECT AN AGENT (1-Click LLM Setup Prompts & Skill Files)        */}
-      {/* ================================================================= */}
-      <AgentQuickConnect
-        agents={agents}
-        customAvatars={customAvatars}
-        onCreateAgent={onCreateAgent}
-        onOpenAgentsTab={onOpenAgentsTab}
-      />
-
-      {/* ================================================================= */}
-      {/* VOICE ASSISTANT SETTINGS (Mutually Exclusive Engine Selector)     */}
-      {/* ================================================================= */}
-      <section className={`arc-card overflow-hidden ${isBento ? 'p-4 sm:p-5' : ''}`}>
-        <div
-          className={`flex items-start justify-between gap-3 ${
-            isBento ? '' : 'slate-card-header px-4 py-3 sm:px-5'
-          }`}
-        >
-          <div>
-            <h2 className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
-              <MicDuotoneIcon className="h-4.5 w-4.5 text-[var(--accent)]" active />
-              Voice Assistant (&quot;Talk to Feed&quot;)
-            </h2>
-            <p className="mt-1 text-xs text-[var(--text-secondary)]">
-              Hands-free voice control to read briefs, approve decisions, save cards, comment with{' '}
-              <code className="text-[var(--text-primary)]">@mentions</code>, and search memory. Only
-              one engine is active at a time.
+          {notifyTestFeedback && (
+            <p className="set-note" role="status">
+              {notifyTestFeedback}
             </p>
+          )}
+
+          <h3 id="set-topics-h">Alert me about</h3>
+          <div className="set-checks" role="group" aria-labelledby="set-topics-h">
+            {NOTIFY_TOPICS.map((item) => {
+              const checked = feedSyncPrefs[item.key];
+              return (
+                <label key={item.key} className="set-check">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => onUpdateFeedSyncPrefs({ [item.key]: !checked })}
+                  />
+                  <span>{item.label}</span>
+                </label>
+              );
+            })}
           </div>
         </div>
+      )}
 
-        {/* Mutually Exclusive Engine Selector */}
-        <div className={isBento ? 'mt-4' : 'p-4 sm:p-5'}>
-          <div>
-            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-              Active Voice Engine
-            </div>
-          <div
-            className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2"
-            role="radiogroup"
-            aria-label="Active voice engine"
-          >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={engine === 'pipecat'}
-              onClick={() => void handleEngineSwitch('pipecat')}
-              className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-colors ${
-                engine === 'pipecat'
-                  ? 'border-[var(--accent)] bg-[var(--bg-surface-elevated)] ring-1 ring-[var(--accent)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:border-[var(--border-strong)]'
-              }`}
-            >
-              <span
-                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                  engine === 'pipecat'
-                    ? 'border-[var(--accent)] bg-[var(--accent)]'
-                    : 'border-[var(--border-strong)]'
-                }`}
-              >
-                {engine === 'pipecat' && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
-              </span>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-[var(--text-primary)]">
-                  Pipecat (Self-Hosted WebRTC)
+      {show('connect') && (
+        <AgentQuickConnect
+          agents={agents}
+          customAvatars={customAvatars}
+          onCreateAgent={onCreateAgent}
+          onOpenAgentsTab={onOpenAgentsTab}
+        />
+      )}
+
+      {show('voice') && (
+        <div className="set-sec">
+          <p className="set-lede">
+            Talk to Feed reads briefs aloud, approves decisions, saves cards and posts comments
+            by voice. It runs on one engine at a time.
+          </p>
+
+          <h3 id="set-engine-h">Engine</h3>
+          <RadioRows
+            labelledBy="set-engine-h"
+            value={engine}
+            options={ENGINE_OPTIONS}
+            onChange={(next) => void handleEngineSwitch(next)}
+          />
+
+          <form onSubmit={handleSaveVoice}>
+            {engine === 'pipecat' ? (
+              <>
+                <h3>Pipecat connection</h3>
+                <div className="set-field">
+                  <label htmlFor="pipecat-url" className="set-field-label">
+                    Server address
+                  </label>
+                  <input
+                    id="pipecat-url"
+                    type="url"
+                    value={signalingUrl}
+                    onChange={(e) => {
+                      setSignalingUrl(e.target.value);
+                      setTestStatus('idle');
+                    }}
+                    placeholder="https://voice.yourdomain.com/api/offer"
+                    maxLength={512}
+                    autoComplete="off"
+                    className="arc-input set-input set-mono"
+                  />
                 </div>
-                <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                  Default · Open-source UDP WebRTC to your own Pipecat worker
-                </div>
-              </div>
-            </button>
 
-            <button
-              type="button"
-              role="radio"
-              aria-checked={engine === 'gemini_live'}
-              onClick={() => void handleEngineSwitch('gemini_live')}
-              className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-colors ${
-                engine === 'gemini_live'
-                  ? 'border-[var(--accent)] bg-[var(--bg-surface-elevated)] ring-1 ring-[var(--accent)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:border-[var(--border-strong)]'
-              }`}
-            >
-              <span
-                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                  engine === 'gemini_live'
-                    ? 'border-[var(--accent)] bg-[var(--accent)]'
-                    : 'border-[var(--border-strong)]'
-                }`}
-              >
-                {engine === 'gemini_live' && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
-              </span>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-[var(--text-primary)]">Gemini Live</div>
-                <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                  Cloud API · Real-time bidirectional audio with barge-in
-                </div>
-              </div>
-            </button>
-          </div>
-        </div>
-
-        <form onSubmit={handleSaveVoice} className="mt-4 space-y-4">
-          {engine === 'pipecat' ? (
-            <div className="arc-inset space-y-3.5 p-3.5 sm:p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <Radio className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  Pipecat WebRTC Connection
-                </span>
-                <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                  SmallWebRTCTransport
-                </span>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="pipecat-url"
-                  className="block text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  Signaling / Offer Endpoint URL
-                </label>
-                <input
-                  id="pipecat-url"
-                  type="url"
-                  value={signalingUrl}
-                  onChange={(e) => {
-                    setSignalingUrl(e.target.value);
-                    setTestStatus('idle');
-                  }}
-                  placeholder="https://voice.yourdomain.com/api/offer"
-                  maxLength={512}
-                  className="arc-input mt-1.5 min-h-[40px] w-full px-3 font-mono text-xs"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="pipecat-bearer"
-                  className="block text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  Bearer Token / Secret <span className="text-[var(--text-muted)]">(Optional)</span>
-                </label>
-                <div className="relative mt-1.5">
+                <div className="set-field">
+                  <label htmlFor="pipecat-bearer" className="set-field-label">
+                    Secret <span className="set-optional">optional</span>
+                  </label>
                   <input
                     id="pipecat-bearer"
-                    type={showPipecatSecret ? 'text' : 'password'}
+                    type="password"
                     value={pipecatBearer}
                     onChange={(e) => setPipecatBearer(e.target.value)}
-                    placeholder="Shared secret sent in Authorization: Bearer header"
+                    placeholder="Paste the shared secret"
                     autoComplete="off"
-                    className="arc-input min-h-[40px] w-full pl-3 pr-10 font-mono text-xs"
+                    aria-describedby="pipecat-bearer-hint"
+                    className="arc-input set-input"
                   />
+                  <small id="pipecat-bearer-hint" className="set-hint">
+                    Kept on this device only. It is never synced.
+                  </small>
+                </div>
+
+                <div className="set-field">
+                  <label htmlFor="pipecat-ice" className="set-field-label">
+                    Connection helpers (STUN or TURN)
+                  </label>
+                  <textarea
+                    id="pipecat-ice"
+                    rows={2}
+                    value={iceServersText}
+                    onChange={(e) => setIceServersText(e.target.value)}
+                    placeholder="stun:stun.l.google.com:19302"
+                    spellCheck={false}
+                    aria-describedby="pipecat-ice-hint"
+                    className="arc-input set-input set-textarea set-mono"
+                  />
+                  <small id="pipecat-ice-hint" className="set-hint">
+                    One address per line. Add a TURN server if calls fail on mobile data.
+                  </small>
+                </div>
+
+                <div className="set-actions">
                   <button
                     type="button"
-                    onClick={() => setShowPipecatSecret((v) => !v)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                    aria-label={showPipecatSecret ? 'Hide token' : 'Show token'}
+                    onClick={() => void handleTestPipecat()}
+                    disabled={testStatus === 'testing'}
+                    className="arc-btn-secondary set-btn"
                   >
-                    {showPipecatSecret ? (
-                      <EyeOff className="h-3.5 w-3.5" />
-                    ) : (
-                      <Eye className="h-3.5 w-3.5" />
-                    )}
+                    {testStatus === 'testing' ? 'Testing…' : 'Test connection'}
                   </button>
                 </div>
-                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                  Stored locally on this device only (never synced to Firestore).
-                </p>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="pipecat-ice"
-                  className="block text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  Custom STUN / TURN ICE Servers
-                </label>
-                <textarea
-                  id="pipecat-ice"
-                  rows={2}
-                  value={iceServersText}
-                  onChange={(e) => setIceServersText(e.target.value)}
-                  placeholder="stun:stun.l.google.com:19302"
-                  className="arc-input mt-1.5 w-full p-2.5 font-mono text-xs"
-                />
-                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                  One STUN or TURN URI per line. Defaults to{' '}
-                  <code className="text-[var(--text-secondary)]">
-                    stun:stun.l.google.com:19302
-                  </code>{' '}
-                  for raw UDP WebRTC.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => void handleTestPipecat()}
-                  disabled={testStatus === 'testing'}
-                  className="arc-btn-secondary inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
-                >
-                  <Wifi className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  {testStatus === 'testing' ? 'Testing...' : 'Test Connection'}
-                </button>
-
-                {testStatus === 'ready' && (
-                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#22C55E]/40 bg-[#22C55E]/10 px-2.5 py-1 text-xs font-medium text-[#22C55E]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" />
-                    Ready
-                  </span>
-                )}
-                {testStatus === 'unreachable' && (
-                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-2.5 py-1 text-xs font-medium text-[#FCA5A5]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#EF4444]" />
-                    Unreachable
-                  </span>
-                )}
-                {testStatus === 'auth_error' && (
-                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2.5 py-1 text-xs font-medium text-[#FCD34D]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
-                    Auth Error
-                  </span>
-                )}
-              </div>
-              {testDetail && (
-                <p className="text-[11px] text-[var(--text-secondary)]">{testDetail}</p>
-              )}
-            </div>
-          ) : (
-            <div className="arc-inset space-y-3.5 p-3.5 sm:p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  Gemini Live Cloud Settings
-                </span>
-                <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                  BidiGenerateContent
-                </span>
-              </div>
-
-              {/* Server-Managed GEMINI_API_KEY status (no client API key input) */}
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-[var(--text-primary)]">
-                    Server Gemini API Key
-                  </div>
-                  <div className="text-[11px] text-[var(--text-secondary)]">
-                    {geminiVoiceAvailable
-                      ? 'Authenticated server-side via GEMINI_API_KEY through /ws/voice/gemini.'
-                      : 'Set GEMINI_API_KEY in your server environment to enable Gemini Live.'}
+                <StatusLine tone={testTone}>{testLabel}</StatusLine>
+                {testDetail && <p className="set-note">{testDetail}</p>}
+              </>
+            ) : (
+              <>
+                <h3>Gemini Live</h3>
+                <div className="set-list">
+                  <div className="set-opt">
+                    <span className="set-opt-text">
+                      <span className="set-opt-label">Server key</span>
+                      <small>
+                        {geminiVoiceAvailable
+                          ? 'Gemini Live signs in with the server’s GEMINI_API_KEY. Nothing is stored in the browser.'
+                          : 'Add GEMINI_API_KEY to the server environment to turn on Gemini Live.'}
+                      </small>
+                    </span>
+                    <span
+                      className="set-opt-value set-status-inline"
+                      data-tone={geminiVoiceAvailable ? 'ok' : 'warn'}
+                    >
+                      <span className="set-dot" aria-hidden="true" />
+                      {geminiVoiceAvailable ? 'Ready' : 'Not set'}
+                    </span>
                   </div>
                 </div>
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-0.5 font-mono text-[11px] font-medium ${
-                    geminiVoiceAvailable
-                      ? 'border-[#22C55E]/40 bg-[#22C55E]/10 text-[#22C55E]'
-                      : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]'
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      geminiVoiceAvailable ? 'bg-[#22C55E]' : 'bg-[#F59E0B]'
-                    }`}
-                  />
-                  {geminiVoiceAvailable ? 'Ready' : 'Env Missing'}
-                </span>
-              </div>
 
-              <div>
-                <label
-                  htmlFor="gemini-live-model"
-                  className="block text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  Live Voice Model
-                </label>
-                <select
-                  id="gemini-live-model"
-                  value={geminiModel}
-                  onChange={(e) => setGeminiModel(e.target.value)}
-                  className="arc-input mt-1.5 min-h-[40px] w-full px-3 font-mono text-xs"
-                >
-                  {VOICE_MODEL_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                <div className="set-field set-field-after">
+                  <label htmlFor="gemini-live-model" className="set-field-label">
+                    Model
+                  </label>
+                  <select
+                    id="gemini-live-model"
+                    value={geminiModel}
+                    onChange={(e) => setGeminiModel(e.target.value)}
+                    className="arc-input set-input"
+                  >
+                    {VOICE_MODEL_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-              <div>
-                <div className="text-xs font-medium text-[var(--text-secondary)]">Channel Scope</div>
-                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  Select which channels Gemini Live may read or search.{' '}
-                  <code className="text-[var(--text-primary)]">#local-private</code> is excluded by
-                  default so private local posts never leave your instance.
-                </p>
-                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {allVoiceChannels.map((ch) => {
-                    const checked = geminiChannels.includes(ch);
-                    const isLocalPrivate = ch === '#local-private';
-                    return (
-                      <label
-                        key={ch}
-                        className={`flex min-h-[40px] cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs transition-colors ${
-                          checked
-                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 font-mono">
+                <div className="set-field">
+                  <span id="gemini-channels-h" className="set-field-label">
+                    Channels it can read
+                  </span>
+                  <div
+                    className="set-checks set-checks-2"
+                    role="group"
+                    aria-labelledby="gemini-channels-h"
+                  >
+                    {allVoiceChannels.map((ch) => {
+                      const checked = geminiChannels.includes(ch);
+                      const isLocalPrivate = ch === '#local-private';
+                      return (
+                        <label key={ch} className="set-check">
                           <input
                             type="checkbox"
                             checked={checked}
                             onChange={() => handleToggleGeminiChannel(ch)}
-                            className="h-4 w-4 rounded accent-[var(--accent)]"
                           />
-                          {ch}
-                        </span>
-                        {isLocalPrivate && !checked && (
-                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                            Excluded
-                          </span>
-                        )}
-                      </label>
-                    );
-                  })}
+                          <span>{ch}</span>
+                          {isLocalPrivate && !checked && (
+                            <span className="set-check-aside">Off by default</span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <small className="set-hint">
+                    #local-private stays off unless you turn it on, so private local posts never
+                    leave your machine.
+                  </small>
                 </div>
-              </div>
-            </div>
-          )}
-
-          <div className="flex items-center gap-3">
-            <button
-              type="submit"
-              disabled={savingVoice}
-              className="arc-btn-primary inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
-            >
-              <Save className="h-3.5 w-3.5" />
-              {savingVoice ? 'Saving...' : 'Save Voice Settings'}
-            </button>
-
-            {voiceSavedBanner && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#22C55E]">
-                <Check className="h-3.5 w-3.5" />
-                Voice settings saved
-              </span>
+              </>
             )}
-          </div>
-        </form>
-        </div>
-      </section>
 
-      {/* ================================================================= */}
-      {/* AGENT FEED PREFERENCES                                            */}
-      {/* ================================================================= */}
-      <section className={`arc-card overflow-hidden ${isBento ? 'p-4 sm:p-5' : ''}`}>
-        <div className={isBento ? '' : 'slate-card-header px-4 py-3 sm:px-5'}>
-          <h2
-            className={
-              isBento
-                ? 'text-sm font-bold text-[var(--text-primary)]'
-                : 'font-mono text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]'
-            }
-          >
-            Agent Feed Preferences
-          </h2>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            Returned to every authenticated agent calling{' '}
-            <code className="text-[var(--text-primary)]">GET /api/v1/preferences</code> or MCP{' '}
-            <code className="text-[var(--text-primary)]">get_feed_preferences</code>.
-          </p>
-        </div>
-
-        <form onSubmit={handleSave} className={`space-y-4 ${isBento ? 'mt-4' : 'p-4 sm:p-5'}`}>
-          <div>
-            <label
-              htmlFor="global-instructions"
-              className="block text-xs font-medium text-[var(--text-secondary)]"
-            >
-              Global Instructions
-            </label>
-            <textarea
-              id="global-instructions"
-              rows={4}
-              maxLength={4000}
-              value={globalInstructions}
-              onChange={(e) => setGlobalInstructions(e.target.value)}
-              className="arc-input mt-1.5 w-full p-3 text-sm"
-            />
-          </div>
-
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label
-                htmlFor="compiled-preferences"
-                className="block text-xs font-medium text-[var(--text-secondary)]"
-              >
-                Compiled Preferences
-              </label>
-              <button
-                type="button"
-                onClick={handleRefreshPreferences}
-                disabled={refreshingPreferences}
-                className="arc-btn-secondary inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 text-[var(--accent)] ${
-                    refreshingPreferences ? 'animate-spin' : ''
-                  }`}
-                />
-                {refreshingPreferences ? 'Compiling...' : 'Refresh Preferences'}
+            <div className="set-actions set-actions-save">
+              <button type="submit" disabled={savingVoice} className="arc-btn-primary set-btn">
+                {savingVoice ? 'Saving…' : 'Save voice settings'}
               </button>
-            </div>
-            <textarea
-              id="compiled-preferences"
-              rows={4}
-              maxLength={4000}
-              value={compiledPreferences}
-              onChange={(e) => setCompiledPreferences(e.target.value)}
-              className="arc-input mt-1.5 w-full p-3 text-sm"
-            />
-            <p className="mt-1.5 text-[11px] text-[var(--text-secondary)]">
-              Summarizes recent saved posts, carousel cards, upvotes, downvotes, and comments.
-              Auto-refreshes every 10 reactions/comments ({interactionsUntilAutoRefresh} remaining).
-              {lastCompiledAt && (
-                <span className="ml-1.5 font-mono text-[var(--text-muted)]">
-                  Last compiled{' '}
-                  {new Date(lastCompiledAt).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
+              {voiceSavedBanner && (
+                <span className="set-saved" role="status">
+                  <Check aria-hidden="true" />
+                  Saved
                 </span>
               )}
-            </p>
-            {compileMessage && (
-              <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[#22C55E]">
-                <Check className="h-3.5 w-3.5 shrink-0" />
-                {compileMessage}
-              </p>
-            )}
-            {compileError && <p className="mt-1.5 text-xs text-[#FCA5A5]">{compileError}</p>}
-          </div>
+            </div>
+          </form>
+        </div>
+      )}
 
-          <div className="arc-inset p-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <div className="text-xs font-semibold text-[var(--text-primary)]">Quiet Hours</div>
-                <div className="text-[11px] text-[var(--text-secondary)]">
-                  Signals connected agents to defer non-urgent posts
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={quietEnabled}
-                onClick={() => setQuietEnabled((v) => !v)}
-                className={`h-7 w-12 rounded-full border transition-colors ${
-                  quietEnabled
-                    ? 'border-[var(--accent)] bg-[var(--accent)]'
-                    : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
-                }`}
-              >
-                <span
-                  className={`block h-5 w-5 rounded-full bg-white transition-transform ${
-                    quietEnabled ? 'translate-x-5' : 'translate-x-1'
-                  }`}
-                />
-              </button>
+      {show('feedprefs') && (
+        <div className="set-sec">
+          <p className="set-lede">What every connected agent reads before it posts to your feed.</p>
+          <p className="set-note">
+            Agents fetch this from <code>GET /api/v1/preferences</code> or the{' '}
+            <code>get_feed_preferences</code> MCP tool.
+          </p>
+
+          <form onSubmit={handleSave}>
+            <h3>Instructions</h3>
+            <div className="set-field">
+              <label htmlFor="global-instructions" className="set-field-label">
+                For all agents
+              </label>
+              <textarea
+                id="global-instructions"
+                rows={4}
+                maxLength={4000}
+                value={globalInstructions}
+                onChange={(e) => setGlobalInstructions(e.target.value)}
+                className="arc-input set-input set-textarea"
+              />
             </div>
 
+            <div className="set-field">
+              <label htmlFor="compiled-preferences" className="set-field-label">
+                Learned from your activity
+              </label>
+              <textarea
+                id="compiled-preferences"
+                rows={4}
+                maxLength={4000}
+                value={compiledPreferences}
+                onChange={(e) => setCompiledPreferences(e.target.value)}
+                aria-describedby="compiled-preferences-hint"
+                className="arc-input set-input set-textarea"
+              />
+              <small id="compiled-preferences-hint" className="set-hint">
+                Built from what you save, vote on and comment on. It rebuilds itself every 10
+                reactions or comments ({interactionsUntilAutoRefresh} to go).
+                {lastCompiledAt && (
+                  <>
+                    {' '}
+                    Last built{' '}
+                    <span className="set-num">
+                      {new Date(lastCompiledAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                    .
+                  </>
+                )}
+              </small>
+              <div className="set-actions">
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshPreferences()}
+                  disabled={refreshingPreferences}
+                  className="arc-btn-secondary set-btn"
+                >
+                  <RefreshCw
+                    aria-hidden="true"
+                    className={refreshingPreferences ? 'animate-spin' : undefined}
+                  />
+                  {refreshingPreferences ? 'Rebuilding…' : 'Rebuild now'}
+                </button>
+              </div>
+              {compileMessage && (
+                <p className="set-saved" role="status">
+                  <Check aria-hidden="true" />
+                  {compileMessage}
+                </p>
+              )}
+              {compileError && (
+                <p className="set-error" role="alert">
+                  {compileError}
+                </p>
+              )}
+            </div>
+
+            <h3>Quiet hours</h3>
+            <div className="set-list">
+              <SwitchRow
+                id="set-quiet-hours"
+                label="Hold non-urgent posts"
+                hint="Agents wait until quiet hours end before they post anything that isn’t urgent"
+                checked={quietEnabled}
+                onChange={setQuietEnabled}
+              />
+            </div>
             {quietEnabled && (
-              <div className="mt-3 grid grid-cols-2 gap-3">
-                <div>
-                  <label
-                    className="block text-[11px] text-[var(--text-secondary)]"
-                    htmlFor="quiet-start"
-                  >
+              <div className="set-pair set-pair-2 set-field-after">
+                <div className="set-field">
+                  <label htmlFor="quiet-start" className="set-field-label">
                     Start
                   </label>
                   <input
@@ -1420,14 +1234,11 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
                     type="time"
                     value={quietStart}
                     onChange={(e) => setQuietStart(e.target.value)}
-                    className="arc-input mt-1 min-h-[40px] w-full px-2.5 font-mono text-xs"
+                    className="arc-input set-input set-num"
                   />
                 </div>
-                <div>
-                  <label
-                    className="block text-[11px] text-[var(--text-secondary)]"
-                    htmlFor="quiet-end"
-                  >
+                <div className="set-field">
+                  <label htmlFor="quiet-end" className="set-field-label">
                     End
                   </label>
                   <input
@@ -1435,427 +1246,273 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
                     type="time"
                     value={quietEnd}
                     onChange={(e) => setQuietEnd(e.target.value)}
-                    className="arc-input mt-1 min-h-[40px] w-full px-2.5 font-mono text-xs"
+                    className="arc-input set-input set-num"
                   />
                 </div>
               </div>
             )}
-          </div>
 
-          <div className="flex items-center gap-3">
+            <div className="set-actions set-actions-save">
+              <button type="submit" disabled={saving} className="arc-btn-primary set-btn">
+                {saving ? 'Saving…' : 'Save preferences'}
+              </button>
+              {savedBanner && (
+                <span className="set-saved" role="status">
+                  <Check aria-hidden="true" />
+                  Saved
+                </span>
+              )}
+            </div>
+          </form>
+        </div>
+      )}
+
+      {show('access') && (
+        <div className="set-sec">
+          <p className="set-lede">
+            Who can open this workspace, and which web addresses are allowed to sign in.
+          </p>
+          {accessSavedBanner && (
+            <p className="set-saved" role="status">
+              <Check aria-hidden="true" />
+              Saved
+            </p>
+          )}
+          {accessError && (
+            <p className="set-error" role="alert">
+              {accessError}
+            </p>
+          )}
+
+          <h3>Allowed accounts</h3>
+          <p className="set-note">
+            Google accounts that can open this workspace. The server enforces the list as soon as
+            it is saved.
+          </p>
+          <ul className="set-list">
+            {allowedEmails.map((email) => {
+              const isSelf = email === ownerEmailNormalized;
+              return (
+                <li key={email} className="set-item">
+                  <span className="set-item-main">
+                    <span className="set-item-text">{email}</span>
+                    {isSelf && <span className="set-item-aside">You</span>}
+                  </span>
+                  {!isSelf && (
+                    <button
+                      type="button"
+                      disabled={savingAccess}
+                      onClick={() => void handleRemoveAllowedEmail(email)}
+                      className="set-icon-btn"
+                      data-tone="danger"
+                      title={`Remove ${email}`}
+                      aria-label={`Remove ${email}`}
+                    >
+                      <Trash2 aria-hidden="true" />
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <form onSubmit={(e) => void handleAddAllowedEmail(e)} className="set-inline-form">
+            <label htmlFor="set-new-email" className="sr-only">
+              Email to allow
+            </label>
+            <input
+              id="set-new-email"
+              type="email"
+              value={newEmailInput}
+              onChange={(e) => {
+                setNewEmailInput(e.target.value);
+                if (accessError) setAccessError(null);
+              }}
+              placeholder="name@gmail.com"
+              autoComplete="off"
+              className="arc-input set-input"
+            />
             <button
               type="submit"
-              disabled={saving}
-              className="arc-btn-primary inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold disabled:opacity-50"
+              disabled={savingAccess || !newEmailInput.trim()}
+              className="arc-btn-primary set-btn"
             >
-              <Save className="h-4 w-4" />
-              {saving ? 'Saving...' : 'Save Preferences'}
+              <Plus aria-hidden="true" />
+              Add email
             </button>
+          </form>
 
-            {savedBanner && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#22C55E]">
-                <Check className="h-3.5 w-3.5" />
-                Saved to Firestore
-              </span>
-            )}
-          </div>
-        </form>
-      </section>
+          <h3>Sign-in domains</h3>
+          <p className="set-note">
+            Firebase only allows Google sign-in from domains on its own list. Keep yours here so
+            you can copy them across, then confirm each one in the Firebase console under
+            Authentication, Settings, Authorized domains.
+          </p>
+          <p className="set-links">
+            <a href={firebaseAuthSettingsUrl} target="_blank" rel="noopener noreferrer">
+              Open the Firebase console
+              <ExternalLink aria-hidden="true" />
+            </a>
+          </p>
 
-      {/* Access Control & Firebase Authorized Domains */}
-      <section className={`arc-card overflow-hidden ${isBento ? 'p-4 sm:p-5' : ''}`}>
-        <div
-          className={
-            isBento
-              ? 'flex flex-wrap items-center justify-between gap-2'
-              : 'slate-card-header flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5'
-          }
-        >
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-[var(--accent)]" />
-            <h2
-              className={
-                isBento
-                  ? 'text-sm font-bold text-[var(--text-primary)]'
-                  : 'font-mono text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]'
-              }
-            >
-              Access Control &amp; Firebase Domains
-            </h2>
-          </div>
-
-          {accessSavedBanner && (
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#22C55E]">
-              <Check className="h-3.5 w-3.5" />
-              Saved to Firestore
-            </span>
-          )}
-        </div>
-
-        <div className={isBento ? 'mt-3 space-y-5' : 'space-y-5 p-4 sm:p-5'}>
-          {accessError && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-              {accessError}
-            </div>
-          )}
-
-          {/* Allowed Owner Emails */}
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5">
-            <div className="flex items-center gap-2">
-              <UserCheck className="h-4 w-4 text-[var(--accent)]" />
-              <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-                Allowed Owner Emails
-              </h3>
-            </div>
-            <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-              Google accounts allowed to access this ArcFeed workspace. Saved to Firestore and
-              enforced immediately on the server once configured.
-            </p>
-
-            <div className="mt-3 space-y-1.5">
-              {allowedEmails.map((email) => {
-                const isSelf = email === ownerEmailNormalized;
-                return (
-                  <div
-                    key={email}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
-                  >
-                    <div className="min-w-0 flex items-center gap-2">
-                      <span className="truncate font-mono text-xs text-[var(--text-primary)]">
-                        {email}
-                      </span>
-                      {isSelf && (
-                        <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
-                          Signed-in owner
-                        </span>
-                      )}
-                    </div>
-                    {!isSelf && (
-                      <button
-                        type="button"
-                        disabled={savingAccess}
-                        onClick={() => handleRemoveAllowedEmail(email)}
-                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-rose-500/10 hover:text-rose-400 disabled:opacity-50"
-                        title={`Remove ${email}`}
-                        aria-label={`Remove ${email}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            <form onSubmit={handleAddAllowedEmail} className="mt-3 flex flex-col gap-2 sm:flex-row">
-              <input
-                type="email"
-                value={newEmailInput}
-                onChange={(e) => {
-                  setNewEmailInput(e.target.value);
-                  if (accessError) setAccessError(null);
-                }}
-                placeholder="Add Gmail or Google Workspace email..."
-                className="arc-input min-h-[40px] flex-1 px-3 text-xs"
-              />
-              <button
-                type="submit"
-                disabled={savingAccess || !newEmailInput.trim()}
-                className={`arc-btn-primary inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 px-3.5 text-xs font-semibold disabled:opacity-50 ${
-                  isBento ? 'rounded-xl' : 'rounded-lg'
-                }`}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add Email
-              </button>
-            </form>
-          </div>
-
-          {/* Firebase Authorized Domains */}
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Globe className="h-4 w-4 text-[var(--accent)]" />
-                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-                  Firebase Authorized Domains
-                </h3>
-              </div>
-
-              <a
-                href={firebaseAuthSettingsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`arc-btn-secondary inline-flex min-h-[32px] items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] ${
-                  isBento ? 'rounded-lg' : 'rounded-md'
-                }`}
-              >
-                Open Firebase Console
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            </div>
-
-            <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-              Track your Cloud Run, preview, and custom domains here so you can copy them directly
-              into Firebase Authentication. Because Firebase enforces domain allowlists on
-              Google&apos;s servers before sign-in, confirm each domain in{' '}
-              <span className="font-medium text-[var(--text-primary)]">
-                Firebase Console &rarr; Authentication &rarr; Settings &rarr; Authorized domains
-              </span>
-              .
-            </p>
-
-            {currentHost && (
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                    <span>Current App Domain</span>
+          {currentHost && (
+            <div className="set-list">
+              <div className="set-item">
+                <span className="set-item-main set-item-stack">
+                  <span className="set-item-label">
+                    This domain
                     {liveFirebaseDomains.includes(currentHost) && (
-                      <span className="normal-case tracking-normal font-semibold text-emerald-400">
-                        · Active in Firebase
+                      <span className="set-status-inline" data-tone="ok">
+                        <span className="set-dot" aria-hidden="true" />
+                        Active in Firebase
                       </span>
                     )}
-                  </div>
-                  <div className="truncate font-mono text-xs text-[var(--text-primary)]">
-                    {currentHost}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
+                  </span>
+                  <span className="set-item-text set-mono">{currentHost}</span>
+                </span>
+                <span className="set-item-acts">
                   <button
                     type="button"
-                    onClick={() => handleCopyDomain(currentHost)}
-                    className="arc-btn-secondary inline-flex min-h-[30px] items-center gap-1 rounded-md px-2 text-[11px] font-medium"
+                    onClick={() => void handleCopyDomain(currentHost)}
+                    className="arc-btn-secondary set-btn set-btn-sm"
                   >
                     {copiedDomain === currentHost ? (
-                      <>
-                        <Check className="h-3 w-3 text-[#22C55E]" />
-                        Copied
-                      </>
+                      <Check aria-hidden="true" />
                     ) : (
-                      <>
-                        <Copy className="h-3 w-3" />
-                        Copy
-                      </>
+                      <Copy aria-hidden="true" />
                     )}
+                    {copiedDomain === currentHost ? 'Copied' : 'Copy'}
                   </button>
                   {!authorizedDomains.includes(currentHost) && (
                     <button
                       type="button"
                       disabled={savingAccess}
-                      onClick={() => handleAddAuthorizedDomain(currentHost)}
-                      className="arc-btn-primary inline-flex min-h-[30px] items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold disabled:opacity-50"
+                      onClick={() => void handleAddAuthorizedDomain(currentHost)}
+                      className="arc-btn-primary set-btn set-btn-sm"
                     >
-                      <Plus className="h-3 w-3" />
-                      Save Domain
+                      Save
                     </button>
                   )}
-                </div>
-              </div>
-            )}
-
-            {/* Live Domains currently active in Firebase Authentication */}
-            {(loadingFirebaseDomains || liveFirebaseDomains.length > 0) && (
-              <div className="mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-[var(--text-primary)]">
-                    Live in Firebase Authentication
-                  </span>
-                  <span className="font-mono text-[10px] text-emerald-400">
-                    {loadingFirebaseDomains
-                      ? 'Checking...'
-                      : `${liveFirebaseDomains.length} authorized`}
-                  </span>
-                </div>
-                {liveFirebaseDomains.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-x-2.5 gap-y-1 font-mono text-[11px] text-[var(--text-secondary)]">
-                    {liveFirebaseDomains.map((dom, idx) => (
-                      <React.Fragment key={dom}>
-                        {idx > 0 && <span className="text-[var(--text-muted)]">·</span>}
-                        <span>{dom}</span>
-                      </React.Fragment>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {authorizedDomains.length > 0 && (
-              <div className="mt-2.5 space-y-1.5">
-                {authorizedDomains.map((domain) => (
-                  <div
-                    key={domain}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
-                  >
-                    <span className="min-w-0 truncate font-mono text-xs text-[var(--text-primary)]">
-                      {domain}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => handleCopyDomain(domain)}
-                        className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-                        title={`Copy ${domain}`}
-                      >
-                        {copiedDomain === domain ? (
-                          <>
-                            <Check className="h-3 w-3 text-[#22C55E]" />
-                            Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3 w-3" />
-                            Copy
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingAccess}
-                        onClick={() => handleRemoveAuthorizedDomain(domain)}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-rose-500/10 hover:text-rose-400 disabled:opacity-50"
-                        title={`Remove ${domain}`}
-                        aria-label={`Remove ${domain}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleAddAuthorizedDomain();
-              }}
-              className="mt-3 flex flex-col gap-2 sm:flex-row"
-            >
-              <input
-                type="text"
-                value={newDomainInput}
-                onChange={(e) => {
-                  setNewDomainInput(e.target.value);
-                  if (accessError) setAccessError(null);
-                }}
-                placeholder="Add domain or paste URL (e.g. app.mydomain.com)..."
-                className="arc-input min-h-[40px] flex-1 px-3 font-mono text-xs"
-              />
-              <button
-                type="submit"
-                disabled={savingAccess || !newDomainInput.trim()}
-                className={`arc-btn-secondary inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 px-3.5 text-xs font-semibold disabled:opacity-50 ${
-                  isBento ? 'rounded-xl' : 'rounded-lg'
-                }`}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add Domain
-              </button>
-            </form>
-          </div>
-        </div>
-      </section>
-
-      {/* ================================================================= */}
-      {/* REPORTING BUGS & FEATURE IDEAS (report_feedback_or_issue)          */}
-      {/* ================================================================= */}
-      <section className={`arc-card overflow-hidden ${isBento ? 'p-4 sm:p-5' : ''}`}>
-        <div
-          className={`flex flex-wrap items-start justify-between gap-3 ${
-            isBento ? '' : 'slate-card-header px-4 py-3 sm:px-5'
-          }`}
-        >
-          <div className="min-w-0 flex-1">
-            <h2
-              className={`flex items-center gap-2 ${
-                isBento
-                  ? 'text-sm font-bold text-[var(--text-primary)]'
-                  : 'font-mono text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]'
-              }`}
-            >
-              <Bug className="h-4 w-4 text-[var(--accent)]" />
-              Reporting Bugs &amp; Feature Ideas
-              {openIssueCount > 0 && (
-                <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums text-[var(--accent)]">
-                  {openIssueCount} open
                 </span>
-              )}
-            </h2>
-            <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-              Agents log repeatable API/MCP errors or your requested ideas via{' '}
-              <code className="text-[var(--text-primary)]">report_feedback_or_issue</code>. Personal
-              data, API keys, and anything from{' '}
-              <code className="text-[var(--text-primary)]">#finance-private</code> are strictly
-              blocked and redacted.
-            </p>
-          </div>
-          {onCreateIssueReport && (
-            <button
-              type="button"
-              onClick={() => {
-                setIssueFormOpen((v) => !v);
-                setIssueError(null);
-              }}
-              className={`arc-btn-secondary inline-flex min-h-[34px] shrink-0 items-center gap-1.5 px-3 text-xs font-semibold whitespace-nowrap ${
-                isBento ? 'rounded-xl' : 'rounded-md'
-              }`}
-            >
-              <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />
-              {issueFormOpen ? 'Cancel' : 'Log Bug / Idea'}
-            </button>
+              </div>
+            </div>
           )}
-        </div>
 
-        <div className={`space-y-3.5 ${isBento ? 'mt-4' : 'p-4 sm:p-5'}`}>
-          {issueFormOpen && onCreateIssueReport && (
-            <form
-              onSubmit={(e) => void handleSubmitIssueReport(e)}
-              className="arc-inset space-y-3 p-3.5 sm:p-4"
+          {(loadingFirebaseDomains || liveFirebaseDomains.length > 0) && (
+            <div className="set-field set-field-after">
+              <span className="set-field-label">
+                Live in Firebase{' '}
+                <span className="set-optional">
+                  {loadingFirebaseDomains
+                    ? 'checking…'
+                    : `${liveFirebaseDomains.length} allowed`}
+                </span>
+              </span>
+              {liveFirebaseDomains.length > 0 && (
+                <p className="set-domain-run set-mono">{liveFirebaseDomains.join('  ·  ')}</p>
+              )}
+            </div>
+          )}
+
+          {authorizedDomains.length > 0 && (
+            <ul className="set-list set-field-after" aria-label="Your saved domains">
+              {authorizedDomains.map((domain) => (
+                <li key={domain} className="set-item">
+                  <span className="set-item-main">
+                    <span className="set-item-text set-mono">{domain}</span>
+                  </span>
+                  <span className="set-item-acts">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyDomain(domain)}
+                      className="set-icon-btn"
+                      title={`Copy ${domain}`}
+                      aria-label={copiedDomain === domain ? `Copied ${domain}` : `Copy ${domain}`}
+                    >
+                      {copiedDomain === domain ? (
+                        <Check aria-hidden="true" />
+                      ) : (
+                        <Copy aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingAccess}
+                      onClick={() => void handleRemoveAuthorizedDomain(domain)}
+                      className="set-icon-btn"
+                      data-tone="danger"
+                      title={`Remove ${domain}`}
+                      aria-label={`Remove ${domain}`}
+                    >
+                      <Trash2 aria-hidden="true" />
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleAddAuthorizedDomain();
+            }}
+            className="set-inline-form"
+          >
+            <label htmlFor="set-new-domain" className="sr-only">
+              Domain to save
+            </label>
+            <input
+              id="set-new-domain"
+              type="text"
+              value={newDomainInput}
+              onChange={(e) => {
+                setNewDomainInput(e.target.value);
+                if (accessError) setAccessError(null);
+              }}
+              placeholder="app.example.com"
+              autoComplete="off"
+              spellCheck={false}
+              className="arc-input set-input set-mono"
+            />
+            <button
+              type="submit"
+              disabled={savingAccess || !newDomainInput.trim()}
+              className="arc-btn-secondary set-btn"
             >
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="issue-category"
-                    className="block text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]"
-                  >
-                    Category
-                  </label>
-                  <select
-                    id="issue-category"
-                    value={issueCategory}
-                    onChange={(e) => setIssueCategory(e.target.value as IssueReportCategory)}
-                    className="arc-input mt-1 min-h-[38px] w-full px-2.5 text-xs"
-                  >
-                    <option value="bug">Bug Report</option>
-                    <option value="api_error">API / MCP Error</option>
-                    <option value="feature">Feature Idea</option>
-                  </select>
-                </div>
-                <div>
-                  <label
-                    htmlFor="issue-severity"
-                    className="block text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]"
-                  >
-                    Severity
-                  </label>
-                  <select
-                    id="issue-severity"
-                    value={issueSeverity}
-                    onChange={(e) => setIssueSeverity(e.target.value as IssueReportSeverity)}
-                    className="arc-input mt-1 min-h-[38px] w-full px-2.5 text-xs"
-                  >
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                  </select>
-                </div>
+              <Plus aria-hidden="true" />
+              Add domain
+            </button>
+          </form>
+        </div>
+      )}
+
+      {show('feedback') && (
+        <div className="set-sec">
+          <p className="set-lede">
+            Report a bug, ask for a feature or offer to help. Each report is posted as a public
+            issue on GitHub (arcwel/ArcFeed) so it can be tracked and fixed. Agents can file
+            reports here too when they hit an error they can repeat.
+          </p>
+
+          {onCreateIssueReport && (
+            <form onSubmit={(e) => void handleSubmitIssueReport(e)}>
+              <h3>New report</h3>
+              <div className="set-field">
+                <span id="issue-kind-h" className="set-field-label">
+                  Category
+                </span>
+                <Seg
+                  labelledBy="issue-kind-h"
+                  value={issueKind}
+                  options={FEEDBACK_KIND_OPTIONS}
+                  onChange={setIssueKind}
+                  wrap
+                />
               </div>
 
-              <div>
-                <label
-                  htmlFor="issue-title"
-                  className="block text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]"
-                >
-                  Summary Title
+              <div className="set-field">
+                <label htmlFor="issue-title" className="set-field-label">
+                  Title
                 </label>
                 <input
                   id="issue-title"
@@ -1864,199 +1521,197 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
                   maxLength={200}
                   value={issueTitle}
                   onChange={(e) => setIssueTitle(e.target.value)}
-                  placeholder="Short technical summary (no personal info or keys)"
-                  className="arc-input mt-1 min-h-[38px] w-full px-3 text-xs"
+                  placeholder={
+                    issueKind === 'contribute'
+                      ? 'What you’d like to help with'
+                      : 'Swipe to snooze doesn’t stick'
+                  }
+                  className="arc-input set-input"
                 />
               </div>
 
-              <div>
-                <label
-                  htmlFor="issue-endpoint"
-                  className="block text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]"
-                >
-                  Endpoint or MCP Tool <span className="lowercase opacity-70">(optional)</span>
-                </label>
-                <input
-                  id="issue-endpoint"
-                  type="text"
-                  maxLength={160}
-                  value={issueEndpoint}
-                  onChange={(e) => setIssueEndpoint(e.target.value)}
-                  placeholder="e.g. POST /api/v1/posts or read_feed"
-                  className="arc-input mt-1 min-h-[38px] w-full px-3 font-mono text-xs"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="issue-description"
-                  className="block text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]"
-                >
-                  Technical Description
+              <div className="set-field">
+                <label htmlFor="issue-description" className="set-field-label">
+                  Details
                 </label>
                 <textarea
                   id="issue-description"
                   required
-                  rows={3}
+                  rows={4}
                   maxLength={4000}
                   value={issueDescription}
                   onChange={(e) => setIssueDescription(e.target.value)}
-                  placeholder="Describe the error behavior or requested capability in technical terms..."
-                  className="arc-input mt-1 w-full p-2.5 text-xs"
+                  placeholder="What happened and what you expected. Markdown works here"
+                  className="arc-input set-input set-textarea"
                 />
               </div>
 
-              <div>
-                <label
-                  htmlFor="issue-repro"
-                  className="block text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]"
-                >
-                  Reproduction Steps <span className="lowercase opacity-70">(optional)</span>
-                </label>
-                <textarea
-                  id="issue-repro"
-                  rows={2}
-                  maxLength={2000}
-                  value={issueRepro}
-                  onChange={(e) => setIssueRepro(e.target.value)}
-                  placeholder="1. Call tool ... 2. Observe HTTP status / UI behavior"
-                  className="arc-input mt-1 w-full p-2.5 text-xs"
-                />
-              </div>
-
-              {issueError && (
-                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                  {issueError}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                  <ShieldCheck className="h-3.5 w-3.5 text-[#22C55E]" />
-                  Keys, tokens &amp; PII are automatically redacted
+              <div className="set-field">
+                <span id="issue-severity-h" className="set-field-label">
+                  How much does it get in the way?
                 </span>
+                <Seg
+                  labelledBy="issue-severity-h"
+                  value={issueSeverity}
+                  options={SEVERITY_OPTIONS}
+                  onChange={setIssueSeverity}
+                />
+              </div>
+
+              <div className="set-pair">
+                <div className="set-field">
+                  <label htmlFor="issue-endpoint" className="set-field-label">
+                    Endpoint or tool <span className="set-optional">optional</span>
+                  </label>
+                  <input
+                    id="issue-endpoint"
+                    type="text"
+                    maxLength={160}
+                    value={issueEndpoint}
+                    onChange={(e) => setIssueEndpoint(e.target.value)}
+                    placeholder="POST /api/v1/posts or read_feed"
+                    spellCheck={false}
+                    className="arc-input set-input set-mono"
+                  />
+                </div>
+                <div className="set-field">
+                  <label htmlFor="issue-repro" className="set-field-label">
+                    Steps to reproduce <span className="set-optional">optional</span>
+                  </label>
+                  <textarea
+                    id="issue-repro"
+                    rows={2}
+                    maxLength={2000}
+                    value={issueRepro}
+                    onChange={(e) => setIssueRepro(e.target.value)}
+                    placeholder="1. Open a decision  2. Swipe left"
+                    className="arc-input set-input set-textarea"
+                  />
+                </div>
+              </div>
+
+              <p className="set-note">
+                Anyone can read the GitHub issue. Keys, tokens and personal details are removed
+                first, your name is left off, and anything from #finance-private is refused.
+              </p>
+              {issueError && (
+                <p className="set-error" role="alert">
+                  {issueError}
+                </p>
+              )}
+              <div className="set-actions set-actions-save">
                 <button
                   type="submit"
                   disabled={issueSubmitting || !issueTitle.trim() || !issueDescription.trim()}
-                  className={`arc-btn-primary inline-flex min-h-[36px] items-center gap-1.5 px-4 text-xs font-semibold disabled:opacity-50 ${
-                    isBento ? 'rounded-xl' : 'rounded-md'
-                  }`}
+                  className="arc-btn-primary set-btn"
                 >
-                  <Save className="h-3.5 w-3.5" />
-                  {issueSubmitting ? 'Saving...' : 'Save Sanitized Report'}
+                  {issueSubmitting ? 'Saving…' : 'Save report'}
                 </button>
+                {issueSaved && (
+                  <span className="set-saved" role="status">
+                    <Check aria-hidden="true" />
+                    {issueGithub?.ok ? (
+                      <>
+                        Saved and posted as{' '}
+                        <a href={issueGithub.url} target="_blank" rel="noreferrer" className="set-link">
+                          issue #{issueGithub.number}
+                        </a>
+                      </>
+                    ) : issueGithub ? (
+                      `Saved here. Not posted to GitHub: ${issueGithub.message}`
+                    ) : (
+                      'Report saved'
+                    )}
+                  </span>
+                )}
               </div>
             </form>
           )}
 
+          <h3 id="issue-list-h">
+            Reports{' '}
+            {openIssueCount > 0 && (
+              <span className="set-h-count">
+                <span className="set-num">{openIssueCount}</span> open
+              </span>
+            )}
+          </h3>
           {issueReports.length > 0 && (
-            <div className="flex items-center gap-1.5">
-              {(['all', 'open', 'resolved'] as const).map((tab) => {
-                const active = issueFilter === tab;
-                const count =
-                  tab === 'all'
-                    ? issueReports.length
-                    : issueReports.filter((r) => r.status === tab).length;
-                return (
-                  <button
-                    key={tab}
-                    type="button"
-                    onClick={() => setIssueFilter(tab)}
-                    className={`min-h-[28px] border px-2.5 text-[11px] font-semibold capitalize transition-colors ${
-                      isBento ? 'rounded-full' : 'rounded-md'
-                    } ${
-                      active
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {tab} ({count})
-                  </button>
-                );
-              })}
-            </div>
+            <Seg
+              label="Show reports"
+              value={issueFilter}
+              options={[
+                { value: 'all', label: `All ${issueReports.length}` },
+                { value: 'open', label: `Open ${openIssueCount}` },
+                { value: 'resolved', label: `Resolved ${resolvedIssueCount}` },
+              ]}
+              onChange={setIssueFilter}
+            />
           )}
 
           {filteredIssueReports.length === 0 ? (
-            <div className="arc-inset px-3.5 py-3 text-xs text-[var(--text-secondary)]">
+            <p className="set-note set-empty">
               {issueReports.length === 0
-                ? 'No bug reports or feature ideas logged yet. Connected agents can call report_feedback_or_issue automatically when they hit repeatable API/MCP errors or when you ask them to log an idea.'
+                ? 'No reports yet. Connected agents file one with report_feedback_or_issue when they hit an error they can repeat, or when you ask them to log an idea.'
                 : `No ${issueFilter} reports.`}
-            </div>
+            </p>
           ) : (
-            <div className="space-y-2.5">
+            <ul className="set-reports" aria-labelledby="issue-list-h">
               {filteredIssueReports.map((report) => {
                 const isResolved = report.status === 'resolved';
-                const CategoryIcon = report.category === 'feature' ? Lightbulb : Bug;
                 const categoryLabel =
                   report.category === 'api_error'
-                    ? 'API / MCP'
+                    ? 'API or MCP error'
                     : report.category === 'feature'
                       ? 'Feature'
-                      : 'Bug';
-                const severityTone =
-                  report.severity === 'high'
-                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-                    : report.severity === 'medium'
-                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]';
+                      : report.category === 'contribute'
+                        ? 'Contribution'
+                        : report.category === 'general'
+                          ? 'Feedback'
+                          : 'Bug';
                 return (
-                  <div
-                    key={report.id}
-                    className={`arc-inset p-3.5 transition-opacity ${isResolved ? 'opacity-70' : ''}`}
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-[var(--accent)]">
-                            <CategoryIcon className="h-3 w-3" />
-                            {categoryLabel}
-                          </span>
-                          <span
-                            className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${severityTone}`}
-                          >
-                            {report.severity}
-                          </span>
-                          {report.endpoint_or_tool && (
-                            <code className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
-                              {report.endpoint_or_tool}
-                            </code>
-                          )}
-                          {typeof report.http_status === 'number' && (
-                            <code className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-amber-300">
-                              HTTP {report.http_status}
-                            </code>
-                          )}
-                          {isResolved && (
-                            <span className="inline-flex items-center gap-1 rounded-md border border-[#22C55E]/40 bg-[#22C55E]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#22C55E]">
-                              <CheckCircle2 className="h-3 w-3" />
-                              Resolved
-                            </span>
-                          )}
-                        </div>
-                        <h3 className="mt-1.5 text-xs font-bold text-[var(--text-primary)]">
-                          {report.title}
-                        </h3>
-                        <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-[var(--text-secondary)]">
-                          {report.description}
-                        </p>
-                        {report.repro_steps && (
-                          <div className="mt-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
-                            <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                              Repro Steps
-                            </div>
-                            <p className="mt-0.5 whitespace-pre-wrap text-[11.5px] text-[var(--text-secondary)]">
-                              {report.repro_steps}
-                            </p>
-                          </div>
-                        )}
+                  <li key={report.id} className="set-report" data-resolved={isResolved || undefined}>
+                    <p className="set-report-meta">
+                      <span className="set-status-inline" data-tone={isResolved ? 'ok' : 'idle'}>
+                        <span className="set-dot" aria-hidden="true" />
+                        {isResolved ? 'Resolved' : 'Open'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{categoryLabel}</span>
+                      <span aria-hidden="true">·</span>
+                      <span data-sev={report.severity}>
+                        {report.severity === 'high'
+                          ? 'High'
+                          : report.severity === 'medium'
+                            ? 'Medium'
+                            : 'Low'}{' '}
+                        severity
+                      </span>
+                    </p>
+                    <h4>{report.title}</h4>
+                    {(report.endpoint_or_tool || typeof report.http_status === 'number') && (
+                      <p className="set-report-tech set-mono">
+                        {report.endpoint_or_tool}
+                        {report.endpoint_or_tool && typeof report.http_status === 'number' && '  ·  '}
+                        {typeof report.http_status === 'number' && `HTTP ${report.http_status}`}
+                      </p>
+                    )}
+                    <p className="set-report-body">{report.description}</p>
+                    {report.repro_steps && (
+                      <div className="set-report-steps">
+                        <span className="set-field-label">Steps to reproduce</span>
+                        <p>{report.repro_steps}</p>
                       </div>
-                    </div>
-
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
-                      <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                    )}
+                    {githubRetry?.id === report.id && (
+                      <p className="set-note" role="status">
+                        Not posted to GitHub: {githubRetry.message}
+                      </p>
+                    )}
+                    <div className="set-report-foot">
+                      <span className="set-report-by">
                         {report.reporter_type === 'agent'
-                          ? `Agent: ${report.reporter_name}`
+                          ? `From ${report.reporter_name}`
                           : `Logged by ${report.reporter_name}`}
                         {' · '}
                         {new Date(report.created_at).toLocaleDateString(undefined, {
@@ -2064,23 +1719,45 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
                           day: 'numeric',
                         })}
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <span className="set-item-acts">
+                        {report.github_issue_url ? (
+                          <a
+                            href={report.github_issue_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="arc-btn-secondary set-btn set-btn-sm"
+                          >
+                            <ExternalLink aria-hidden="true" />
+                            #{report.github_issue_number} on GitHub
+                          </a>
+                        ) : (
+                          onSendIssueToGithub && (
+                            <button
+                              type="button"
+                              disabled={githubBusyId === report.id}
+                              onClick={async () => {
+                                setGithubBusyId(report.id);
+                                const result = await onSendIssueToGithub(report.id);
+                                setGithubBusyId(null);
+                                setGithubRetry(result.ok ? null : { id: report.id, message: result.message });
+                              }}
+                              className="arc-btn-secondary set-btn set-btn-sm"
+                            >
+                              {githubBusyId === report.id ? 'Posting…' : 'Post to GitHub'}
+                            </button>
+                          )
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleCopyIssueMarkdown(report)}
-                          className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                          className="arc-btn-secondary set-btn set-btn-sm"
                         >
                           {copiedIssueId === report.id ? (
-                            <>
-                              <Check className="h-3 w-3 text-[#22C55E]" />
-                              Copied
-                            </>
+                            <Check aria-hidden="true" />
                           ) : (
-                            <>
-                              <Copy className="h-3 w-3" />
-                              Copy MD
-                            </>
+                            <Copy aria-hidden="true" />
                           )}
+                          {copiedIssueId === report.id ? 'Copied' : 'Copy Markdown'}
                         </button>
                         {onToggleIssueReportStatus && (
                           <button
@@ -2091,9 +1768,8 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
                                 isResolved ? 'open' : 'resolved',
                               )
                             }
-                            className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                            className="arc-btn-secondary set-btn set-btn-sm"
                           >
-                            <CheckCircle2 className="h-3 w-3 text-[#22C55E]" />
                             {isResolved ? 'Reopen' : 'Resolve'}
                           </button>
                         )}
@@ -2101,371 +1777,86 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
                           <button
                             type="button"
                             onClick={() => void onDeleteIssueReport(report.id)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-rose-500/10 hover:text-rose-400"
+                            className="set-icon-btn"
+                            data-tone="danger"
                             title="Delete report"
-                            aria-label="Delete report"
+                            aria-label={`Delete report: ${report.title}`}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 aria-hidden="true" />
                           </button>
                         )}
-                      </div>
+                      </span>
                     </div>
-                  </div>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           )}
         </div>
-      </section>
+      )}
 
-      {/* Manual Demo Seed Section */}
-      <section className={`arc-card overflow-hidden ${isBento ? 'p-4 sm:p-5' : ''}`}>
-        <div className={isBento ? '' : 'slate-card-header px-4 py-3 sm:px-5'}>
-          <h2
-            className={
-              isBento
-                ? 'text-sm font-bold text-[var(--text-primary)]'
-                : 'font-mono text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]'
-            }
-          >
-            Testing &amp; Sample Feed Data
-          </h2>
-        </div>
-        <div className={isBento ? 'mt-1' : 'p-4 sm:p-5'}>
-          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-            Manually populate sample <code className="text-[var(--text-primary)]">brief</code>,{' '}
-            <code className="text-[var(--text-primary)]">image</code>,{' '}
-            <code className="text-[var(--text-primary)]">carousel</code>,{' '}
-            <code className="text-[var(--text-primary)]">decision</code>, and threaded comment posts
-            into your account to test layouts and triage actions.
+      {show('demo') && (
+        <div className="set-sec">
+          <p className="set-lede">
+            Fill your feed with sample briefs, images, carousels and decisions, with comment
+            threads, to try layouts and triage actions.
           </p>
-
-          <div className="mt-3 flex flex-wrap items-center gap-3">
+          <p className="set-note">They go into your account next to real posts.</p>
+          <div className="set-actions">
             <button
               type="button"
-              onClick={handleSeedDemo}
+              onClick={() => void handleSeedDemo()}
               disabled={seeding}
-              className={`arc-btn-secondary inline-flex min-h-[42px] items-center gap-2 px-4 py-2 text-sm font-semibold disabled:opacity-50 ${
-                isBento ? 'rounded-xl' : 'rounded-lg'
-              }`}
+              className="arc-btn-secondary set-btn"
             >
-              <Database className="h-4 w-4 text-[var(--accent)]" />
-              {seeding ? 'Loading Demo Posts...' : 'Load Demo Posts'}
+              {seeding ? 'Loading…' : 'Load demo posts'}
             </button>
-
             {seedMessage && (
-              <button
-                type="button"
-                onClick={onNavigateFeed}
-                className="text-xs font-semibold text-[var(--accent)] hover:underline"
-              >
-                Open Feed
+              <button type="button" onClick={onNavigateFeed} className="set-text-btn">
+                Open the feed
               </button>
             )}
           </div>
-
-          {seedMessage && <p className="mt-2.5 text-xs text-[#22C55E]">{seedMessage}</p>}
-        </div>
-      </section>
-
-      {/* ================================================================= */}
-      {/* APPEARANCE & LAYOUT PICKER (Bento Spatial [Default] / Studio Slate) */}
-      {/* Placed immediately before iPhone Home Screen PWA                  */}
-      {/* ================================================================= */}
-      <section className={`arc-card overflow-hidden ${isBento ? 'p-4 sm:p-5' : ''}`}>
-        <div
-          className={`flex flex-wrap items-start justify-between gap-3 ${
-            isBento ? '' : 'slate-card-header px-4 py-3 sm:px-5'
-          }`}
-        >
-          <div>
-            <h2
-              className={`flex items-center gap-2 ${
-                isBento
-                  ? 'text-sm font-bold text-[var(--text-primary)]'
-                  : 'font-mono text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]'
-              }`}
-            >
-              <LayoutIcon className="h-4 w-4 text-[var(--accent)]" />
-              Appearance &amp; Layout
-            </h2>
-            <p className="mt-1 text-xs text-[var(--text-secondary)]">
-              Transforms the entire app—shell, navigation, feed cards, channels, agents, and voice
-              drawer—immediately.
+          {seedMessage && (
+            <p className="set-note" role="status">
+              {seedMessage}
             </p>
-          </div>
-          <span
-            className={`inline-flex items-center gap-1.5 border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--accent)] ${
-              isBento ? 'rounded-full' : 'rounded-md'
-            }`}
-          >
-            Active: {isBento ? 'Bento Spatial' : 'Studio Slate'}
-          </span>
+          )}
         </div>
+      )}
 
-        <div className={isBento ? 'mt-4' : 'p-4 sm:p-5'}>
-          <div
-            className="grid grid-cols-1 gap-3 sm:grid-cols-2"
-            role="radiogroup"
-            aria-label="ArcFeed visual layout"
-          >
-            {UI_LAYOUT_OPTIONS.map((opt) => {
-              const active = uiLayout === opt.id;
-              const isBentoCard = opt.id === 'bento_spatial';
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  onClick={() => onChangeUiLayout(opt.id)}
-                  className={`group flex flex-col border p-3.5 text-left transition-all ${
-                    isBento ? 'rounded-2xl' : 'rounded-lg'
-                  } ${
-                    active
-                      ? 'border-[var(--accent)] bg-[var(--bg-surface-elevated)] ring-1 ring-[var(--accent)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:border-[var(--border-strong)]'
-                  }`}
-                >
-                  {/* Live Mini-UI Preview Wireframe matching actual layout structure */}
-                  <div
-                    className="mb-3 w-full overflow-hidden rounded-xl border p-2.5"
-                    style={{
-                      backgroundColor: opt.swatches.canvas,
-                      borderColor: opt.swatches.border,
-                    }}
-                  >
-                    {isBentoCard ? (
-                      /* Bento Spatial Preview: Borderless floating left rail + 20px obsidian cards + violet inset */
-                      <div className="grid grid-cols-12 gap-1.5">
-                        <div className="col-span-3 space-y-1.5 pt-0.5">
-                          <div className="h-2.5 w-8 rounded-full" style={{ backgroundColor: opt.swatches.accent }} />
-                          <div className="h-1.5 w-full rounded-full bg-white/20" />
-                          <div className="h-1.5 w-3/4 rounded-full bg-white/10" />
-                        </div>
-                        <div
-                          className="col-span-6 rounded-xl border p-2"
-                          style={{
-                            backgroundColor: opt.swatches.surface,
-                            borderColor: opt.swatches.border,
-                          }}
-                        >
-                          <div className="flex items-center gap-1">
-                            <span className="h-2 w-5 rounded-full bg-white" />
-                            <span className="h-2 w-6 rounded-full bg-white/15" />
-                          </div>
-                          <div
-                            className="mt-1.5 rounded-lg border p-1.5"
-                            style={{
-                              backgroundColor: opt.swatches.inset,
-                              borderColor: 'rgba(139, 92, 246, 0.35)',
-                            }}
-                          >
-                            <div className="h-1 w-full rounded bg-white/30" />
-                            <div className="mt-1 h-1 w-2/3 rounded bg-white/20" />
-                          </div>
-                          <div className="mt-1.5 flex items-center gap-1">
-                            <span className="h-2.5 w-7 rounded-md bg-emerald-500/45" />
-                            <span className="h-2.5 w-6 rounded-md bg-rose-500/40" />
-                          </div>
-                        </div>
-                        <div className="col-span-3 space-y-1.5">
-                          <div className="grid grid-cols-2 gap-1">
-                            <div className="h-4 rounded-md border" style={{ backgroundColor: opt.swatches.surface, borderColor: opt.swatches.border }} />
-                            <div className="h-4 rounded-md border" style={{ backgroundColor: opt.swatches.surface, borderColor: opt.swatches.border }} />
-                          </div>
-                          <div
-                            className="rounded-xl border p-1.5 space-y-1"
-                            style={{
-                              backgroundColor: opt.swatches.surface,
-                              borderColor: opt.swatches.border,
-                            }}
-                          >
-                            <div className="h-1.5 w-full rounded bg-white/25" />
-                            <div className="h-1.5 w-4/5 rounded bg-white/15" />
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      /* Studio Slate Preview: Full-width top command bar + bordered 3-column workbench + banded cards */
-                      <div className="overflow-hidden rounded-md border" style={{ borderColor: opt.swatches.border }}>
-                        <div
-                          className="flex items-center justify-between border-b px-2 py-1"
-                          style={{ backgroundColor: opt.swatches.inset, borderColor: opt.swatches.border }}
-                        >
-                          <div className="h-1.5 w-8 rounded-sm" style={{ backgroundColor: opt.swatches.accent }} />
-                          <div className="h-1.5 w-14 rounded-sm bg-slate-400/25" />
-                          <div className="h-1.5 w-5 rounded-sm bg-slate-400/35" />
-                        </div>
-                        <div className="grid grid-cols-12">
-                          <div className="col-span-3 border-r p-1.5 space-y-1" style={{ borderColor: opt.swatches.border }}>
-                            <div className="h-1.5 w-full rounded-sm bg-slate-400/30" />
-                            <div className="h-1.5 w-3/4 rounded-sm bg-slate-400/15" />
-                            <div className="h-1.5 w-5/6 rounded-sm bg-slate-400/15" />
-                          </div>
-                          <div className="col-span-6 border-r p-1.5" style={{ borderColor: opt.swatches.border }}>
-                            <div
-                              className="overflow-hidden rounded-sm border"
-                              style={{
-                                backgroundColor: opt.swatches.surface,
-                                borderColor: opt.swatches.border,
-                              }}
-                            >
-                              <div className="border-b px-1.5 py-0.5 bg-white/[0.06]" style={{ borderColor: opt.swatches.border }}>
-                                <div className="h-1 w-10 rounded-sm bg-slate-200/80" />
-                              </div>
-                              <div className="p-1.5 space-y-1">
-                                <div className="h-1 w-full rounded-sm bg-slate-300/35" />
-                                <div className="h-1 w-2/3 rounded-sm bg-slate-300/20" />
-                              </div>
-                              <div
-                                className="flex items-center justify-between border-t px-1.5 py-0.5"
-                                style={{ borderColor: opt.swatches.border, backgroundColor: opt.swatches.inset }}
-                              >
-                                <span className="h-2 w-6 rounded-sm" style={{ backgroundColor: opt.swatches.accent }} />
-                                <span className="h-1.5 w-4 rounded-sm bg-slate-400/30" />
-                              </div>
-                            </div>
-                          </div>
-                          <div className="col-span-3 p-1.5 space-y-1">
-                            <div className="h-1.5 w-full rounded-sm bg-slate-400/25" />
-                            <div className="h-1.5 w-4/5 rounded-sm bg-slate-400/15" />
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="truncate text-xs font-bold text-[var(--text-primary)]">
-                        {opt.name}
-                      </span>
-                      {opt.defaultLabel && (
-                        <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                          · {opt.defaultLabel}
-                        </span>
-                      )}
-                    </div>
-                    <span
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
-                        active
-                          ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                          : 'border-[var(--border-strong)] bg-transparent'
-                      }`}
-                    >
-                      {active && <Check className="h-3 w-3" />}
-                    </span>
-                  </div>
-
-                  <p className="mt-1 text-[11.5px] font-medium text-[var(--text-secondary)]">
-                    {opt.tagline}
-                  </p>
-                  <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
-                    {opt.description}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Lightweight Motion & Ambient Graphics Toggle */}
-          <div className="mt-4 border-t border-[var(--border-subtle)] pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 text-xs font-bold text-[var(--text-primary)]">
-                  <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  Motion &amp; Ambient Graphics
-                </div>
-                <p className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
-                  Pure-CSS, GPU-composited backdrop glow and card micro-interactions (zero JS overhead).
-                </p>
-              </div>
-
-              <button
-                type="button"
-                role="switch"
-                aria-checked={motionEnabled}
-                onClick={() => setMotionEnabled(!motionEnabled)}
-                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors ${
-                  motionEnabled
-                    ? 'border-[var(--accent)] bg-[var(--accent)]'
-                    : 'border-[var(--border-strong)] bg-[var(--bg-inset)]'
-                }`}
-                aria-label="Toggle motion and ambient graphics"
-              >
-                <span
-                  className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                    motionEnabled ? 'translate-x-6' : 'translate-x-1'
-                  }`}
-                />
-              </button>
-            </div>
-
-            {motionEnabled && (
-              <div
-                className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3"
-                role="radiogroup"
-                aria-label="Ambient graphic style"
-              >
-                {MOTION_STYLE_OPTIONS.map((opt) => {
-                  const selected = motionStyle === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      onClick={() => setMotionStyle(opt.id)}
-                      className={`border p-2.5 text-left transition-colors ${
-                        isBento ? 'rounded-xl' : 'rounded-lg'
-                      } ${
-                        selected
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:border-[var(--border-strong)]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="text-xs font-semibold text-[var(--text-primary)]">
-                          {opt.name}
-                        </span>
-                        {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
-                      </div>
-                      <p className="mt-1 text-[11px] leading-snug text-[var(--text-muted)]">
-                        {opt.tagline}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* iPhone / Desktop PWA Installation */}
-      <section className={`arc-card overflow-hidden ${isBento ? 'p-4 sm:p-5' : ''}`}>
-        <div className={isBento ? '' : 'slate-card-header px-4 py-3 sm:px-5'}>
-          <h2
-            className={
-              isBento
-                ? 'text-sm font-bold text-[var(--text-primary)]'
-                : 'font-mono text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]'
-            }
-          >
-            iPhone Home Screen PWA
-          </h2>
-        </div>
-        <div className={isBento ? 'mt-1' : 'p-4 sm:p-5'}>
-          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-            ArcFeed runs in standalone full-screen mode with safe-area support. On iPhone Safari, tap
-            Share and choose Add to Home Screen.
+      {show('appearance') && (
+        <div className="set-sec">
+          <p className="set-lede">
+            ArcFeed follows this switch, even when your device is set to show less motion.
           </p>
-          <div className="mt-3 max-w-xs">
+          <div className="set-list">
+            <SwitchRow
+              id="set-reduce-motion"
+              label="Reduce motion"
+              hint="Stops the slow colour field behind the app and all other ambient motion"
+              checked={!motionEnabled}
+              onChange={(reduce) => setMotionEnabled(!reduce)}
+            />
+          </div>
+        </div>
+      )}
+
+      {show('install') && (
+        <div className="set-sec">
+          <p className="set-lede">
+            On your home screen ArcFeed opens full screen, like any other app. In Safari on iPhone,
+            tap Share, then Add to Home Screen.
+          </p>
+          <p className="set-note">
+            No button below means the app is already installed, or this browser can’t install
+            it from here.
+          </p>
+          <div className="set-actions set-install">
             <PWAInstallButton />
           </div>
         </div>
-      </section>
+      )}
     </div>
   );
 };
