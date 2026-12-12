@@ -9,6 +9,7 @@ import {
   createGithubIssue,
   createIssueRateLimiter,
   createInFlightGuard,
+  agentAutoFileBlock,
   isGithubReporterAllowed,
   parseMirrorRequest,
   readGithubIssuesConfig,
@@ -505,7 +506,17 @@ async function startServer() {
       return;
     }
     const config = githubIssuesConfig;
-    const report = parsed.report;
+    const ownerConfirmed = (req.body as { owner_confirmed?: unknown } | null)?.owner_confirmed === true;
+    const agent = parsed.report.reporter_type === 'agent'
+      ? store.getUserNamespace(uid).agents[parsed.report.reporter_id] ?? null
+      : null;
+    const held = agentAutoFileBlock(parsed.report, agent, ownerConfirmed);
+    if (held) {
+      res.status(409).json({ error: held, code: 'needs_owner_review' });
+      return;
+    }
+    // Agent issues carry the agent name the server knows, not the one the client sent.
+    const report = agent ? { ...parsed.report, reporter_name: agent.name } : parsed.report;
     try {
       // Two tabs flushing the same report share one GitHub call instead of filing it twice.
       const ref = await githubCreateGuard(`${uid}:${report.id}`, async () => {

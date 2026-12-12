@@ -62,14 +62,14 @@ export function readGithubIssuesConfig(
   const match = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)$/.exec(full);
   if (!match) return null;
   const apiBase = env.ARCFEED_GITHUB_API_URL?.trim().replace(/\/+$/, '');
+  // On the Firebase emulator anyone local can mint a "verified" account, so only a local test double is allowed.
+  if (env.FIREBASE_AUTH_EMULATOR_HOST?.trim() && !(apiBase && isLoopbackHttp(apiBase))) return null;
   if (apiBase) {
     // Plain http would send the token in the clear, so it is allowed only for a local test double.
     const secure = /^https:\/\//.test(apiBase);
     if (!secure && !isLoopbackHttp(apiBase)) return null;
     return { token, owner: match[1], repo: match[2], apiBase };
   }
-  // On the Firebase emulator anyone local can mint a "verified" account, so never post to real GitHub.
-  if (env.FIREBASE_AUTH_EMULATOR_HOST?.trim()) return null;
   return { token, owner: match[1], repo: match[2] };
 }
 
@@ -287,6 +287,28 @@ export function isGithubReporterAllowed(
 
 /** Matches the private finance channel however it is written: hyphen look-alikes, spaces, underscores, case. */
 export function mentionsFinancePrivate(text: string): boolean {
-  const flat = text.normalize('NFKC').toLowerCase().replace(/[\s\p{Pd}_.\u00ad\u2212]+/gu, '-');
-  return flat.includes('finance-private');
+  const flat = text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\p{Cf}/gu, '') // zero-width and other invisible format characters
+    .replace(/[\s\p{Pd}_.\/\\\u00ad\u2212]+/gu, '-');
+  return /fin(?:ance)?-?private/.test(flat);
+}
+
+/**
+ * Why an agent's report must wait for the owner instead of filing itself, or null when it may auto-file.
+ * An agent that can read #finance-private could paste that channel into a report, and the name check
+ * alone cannot catch pasted content, so those agents never auto-file. Unknown agents are held too.
+ */
+export function agentAutoFileBlock(
+  report: Pick<IssueReportRecord, 'reporter_type'>,
+  agent: { read_channels: string[] } | null,
+  ownerConfirmed: boolean,
+): string | null {
+  if (report.reporter_type !== 'agent' || ownerConfirmed) return null;
+  if (!agent) return 'Unknown agent: the owner has to post this report.';
+  if (agent.read_channels.some((c) => mentionsFinancePrivate(c))) {
+    return 'This agent can read #finance-private, so the owner has to post its reports.';
+  }
+  return null;
 }

@@ -7,6 +7,8 @@ import {
   setGithubIssueState,
   readGithubIssuesConfig,
   createIssueRateLimiter,
+  agentAutoFileBlock,
+  mentionsFinancePrivate,
   type GithubFetch,
 } from './githubIssues.ts';
 import type { IssueReportRecord } from '../shared/types.ts';
@@ -245,4 +247,50 @@ test('in-flight guard: a second post for the same report waits for the first', a
   assert.equal(b, 1);
   assert.equal(calls, 1);
   assert.equal(await guard('r1', work), 2, 'a later call runs again');
+});
+
+test('audit F1: #finance-private is caught behind zero-width and other separators', () => {
+  for (const s of ['#finance\u200bprivate', 'finance/private', 'fin-private', 'Finance\u2060Private', 'finance\\private']) {
+    assert.equal(mentionsFinancePrivate(s), true, s);
+  }
+  assert.equal(mentionsFinancePrivate('financial report is private'), false);
+});
+
+test('audit F1: agents that can read #finance-private never auto-file; the owner can still post', () => {
+  const report = { ...baseReport, reporter_type: 'agent' as const, reporter_id: 'agt_1', reporter_name: 'Bot' };
+  const reader = { name: 'Bot', read_channels: ['#general', '#finance-private'] };
+  const plain = { name: 'Bot', read_channels: ['#general'] };
+  assert.match(agentAutoFileBlock(report, reader, false) ?? '', /finance-private/);
+  assert.match(agentAutoFileBlock(report, null, false) ?? '', /unknown agent/i);
+  assert.equal(agentAutoFileBlock(report, plain, false), null);
+  assert.equal(agentAutoFileBlock(report, reader, true), null);
+  assert.equal(agentAutoFileBlock(baseReport, null, false), null);
+});
+
+test('audit F2: scrubber catches basic auth, Google OAuth secrets, refresh tokens, headers, assignments and phones', () => {
+  const cases: Array<[string, string]> = [
+    ['curl -u admin:hunter2pass https://x', 'hunter2pass'],
+    ['Authorization: Basic YWRtaW46aHVudGVyMg==', 'YWRtaW46aHVudGVyMg=='],
+    ['client secret GOCSPX-abcdefghijklmnopqrstuvwx12', 'GOCSPX-abcdefghijklmnopqrstuvwx12'],
+    ['refresh 1//0gAbCdEfGhIjKlMnOpQrStUvWxYz0123456789', '1//0gAbCdEfGhIjKlMnOpQrStUvWxYz0123456789'],
+    ['token AMf-vBxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef', 'AMf-vBxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef'],
+    ['x-api-key: Zk29dkQ0aPq7Lm3', 'Zk29dkQ0aPq7Lm3'],
+    ['Cookie: session=abc123def456; theme=dark', 'abc123def456'],
+    ['{"client_secret": "s3cr3tValue99"}', 's3cr3tValue99'],
+    ['DATABASE_PASSWORD=pa55w0rdXYZ', 'pa55w0rdXYZ'],
+    ['postgres://app:pa55word@db.internal:5432/x', 'pa55word'],
+    ['call me at +1 (415) 555-0134', '555-0134'],
+  ];
+  for (const [input, secret] of cases) {
+    const out = sanitizeTechnicalReportText(input).text;
+    assert.ok(!out.includes(secret), `${input} -> ${out}`);
+  }
+  // ordinary technical text survives
+  assert.equal(sanitizeTechnicalReportText('GET /api/feed returned 502 after 30s').text, 'GET /api/feed returned 502 after 30s');
+});
+
+test('audit F3: under the emulator only a loopback API URL is allowed, never real GitHub', () => {
+  const emu = { ARCFEED_GITHUB_ISSUES_TOKEN: 't', FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:41963' };
+  assert.equal(readGithubIssuesConfig({ ...emu, ARCFEED_GITHUB_API_URL: 'https://api.github.com' }), null);
+  assert.ok(readGithubIssuesConfig({ ...emu, ARCFEED_GITHUB_API_URL: 'http://127.0.0.1:41967' }));
 });

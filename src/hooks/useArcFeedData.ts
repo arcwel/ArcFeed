@@ -636,14 +636,17 @@ export function useArcFeedData() {
 
   // Helper: post a saved report to GitHub issues (server holds the token) and store the link.
   const mirrorReportToGithub = useCallback(
-    async (report: Omit<IssueReportRecord, 'created_at'>): Promise<GithubMirrorResult> => {
+    async (
+      report: Omit<IssueReportRecord, 'created_at'>,
+      ownerConfirmed = false,
+    ): Promise<GithubMirrorResult> => {
       if (!user) return { ok: false, message: 'Sign in required.' };
       try {
         const idToken = await user.getIdToken();
         const resp = await fetch('/api/issues/github', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
-          body: JSON.stringify({ report }),
+          body: JSON.stringify({ report, owner_confirmed: ownerConfirmed }),
         });
         const json = (await resp.json().catch(() => ({}))) as {
           number?: number;
@@ -2174,7 +2177,8 @@ export function useArcFeedData() {
     async (reportId: string): Promise<GithubMirrorResult> => {
       const report = issueReports.find((r) => r.id === reportId);
       if (!report) return { ok: false, message: 'Report not found.' };
-      return mirrorReportToGithub(report);
+      // The owner pressed "Post to GitHub", which also releases agent reports held for review.
+      return mirrorReportToGithub(report, true);
     },
     [issueReports, mirrorReportToGithub],
   );

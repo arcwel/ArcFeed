@@ -402,6 +402,14 @@ export function sanitizeTechnicalReportText(raw: string): { text: string; redact
   out = replaceCount(out, /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[REDACTED_TOKEN]');
   out = replaceCount(out, /\b(?:[sr]k_(?:live|test)_[A-Za-z0-9]{12,}|ya29\.[A-Za-z0-9_-]{12,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{30,})/g, '[REDACTED_KEY]');
   out = replaceCount(out, /([?&](?:access_token|token|key|api_key|apikey|secret|sig|signature|password)=)[^&\s#]+/gi, '$1[REDACTED]');
+  // Credentials in URLs, CLI flags, auth headers, provider formats and key=value assignments
+  out = replaceCount(out, /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]+@/gi, '$1[REDACTED]@');
+  out = replaceCount(out, /(\s-u\s+[^\s:]+:)\S+/g, '$1[REDACTED]');
+  out = replaceCount(out, /\bBasic\s+[A-Za-z0-9+/=]{8,}/g, 'Basic [REDACTED]');
+  out = replaceCount(out, /(?:\bGOCSPX-[A-Za-z0-9_-]{10,}|\b1\/\/0[A-Za-z0-9_-]{20,}|\bAMf-[A-Za-z0-9_-]{20,})/g, '[REDACTED_KEY]');
+  out = replaceCount(out, /(\b(?:x-api-key|api-key|x-auth-token|set-cookie|cookie|proxy-authorization|authorization)\s*:\s*)[^\n]+/gi, '$1[REDACTED]');
+  out = replaceCount(out, /("[a-z0-9_]*?(?:secret|password|passwd|token|api_?key|private_?key|credential)[a-z0-9_]*"\s*:\s*")[^"]+"/gi, '$1[REDACTED]"');
+  out = replaceCount(out, /(\b[A-Za-z0-9_]*?(?:secret|password|passwd|token|api_?key|private_?key|credential)[A-Za-z0-9_]*\s*[=:]\s*)["']?(?!\[REDACTED)[^\s"',;]+["']?/gi, '$1[REDACTED]');
   // Home folders in stack traces carry the owner's name
   out = replaceCount(out, /\/(?:Users|home)\/[^/\s]+/g, '/Users/[user]');
   out = replaceCount(out, /\b([A-Za-z]:\\Users\\)[^\\\s]+/g, '$1[user]');
@@ -410,5 +418,7 @@ export function sanitizeTechnicalReportText(raw: string): { text: string; redact
   // Redact SSN-like or long card/account numbers
   out = replaceCount(out, /\b\d{3}-\d{2}-\d{4}\b/g, '[REDACTED_ID]');
   out = replaceCount(out, /\b(?:\d[ -]*?){13,19}\b/g, '[REDACTED_NUMBER]');
+  // Phone numbers like +1 (415) 555-0134 or 415.555.0134
+  out = replaceCount(out, /(?:\+?\d{1,3}[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}\b/g, '[REDACTED_PHONE]');
   return { text: out.trim(), redactions };
 }
