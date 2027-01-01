@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""arcfeed-storage-check: does live ArcFeed still work after a restart, with no browser open?
+
+  scripts/arcfeed-storage-check            check agents and the test post
+  scripts/arcfeed-storage-check --restart  restart the live server first (new Cloud Run revision)
+  scripts/arcfeed-storage-check --summary  print every logged run, change nothing
+  --json                                   machine-readable output
+
+Each run is logged to .arcfeed-data/storage-checks.jsonl. The test post's id is in
+.arcfeed-data/storage-test.json. Settings come from .env.deploy.
+Exit codes: 0 pass, 1 a check failed, 3 could not run (sign-in, network, settings).
+"""
+import argparse
+import datetime as dt
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / ".arcfeed-data"
+LOG, MARKER = DATA / "storage-checks.jsonl", DATA / "storage-test.json"
+AGENTS = ("t3", "gemini")  # muse needs a new key, so it is not part of the test
+SERVICE = "arcfeed"
+
+
+class CouldNotRun(Exception):
+    pass
+
+
+def settings():
+    path = ROOT / ".env.deploy"
+    if not path.exists():
+        raise CouldNotRun(f"missing {path}")
+    pairs = (l.split("=", 1) for l in path.read_text().splitlines() if "=" in l and not l.startswith("#"))
+    env = {k.strip(): v.strip().strip("\"'") for k, v in pairs}
+    try:
+        return env["ARCFEED_GCP_PROJECT"], env["ARCFEED_GCP_ACCOUNT"], env["ARCFEED_GCP_REGION"]
+    except KeyError as missing:
+        raise CouldNotRun(f"{missing} is not set in .env.deploy") from None
+
+
+def gcloud(args, cfg):
+    project, account, _ = cfg
+    cmd = ["gcloud", *args, f"--project={project}", f"--account={account}", "--quiet"]
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise CouldNotRun(f"gcloud {args[0]}: {err}") from None
+    if done.returncode:
+        raise CouldNotRun(f"gcloud {args[0]}: {done.stderr.strip()[-300:]}")
+    return done.stdout.strip()
+
+
+def restart(cfg, now):
+    gcloud(["run", "services", "update", SERVICE, f"--region={cfg[2]}", f"--revision-suffix=check-{now:%m%d%H%M%S}"], cfg)
+
+
+def agent_ok(name):
+    done = subprocess.run([sys.executable, str(ROOT / "scripts/arcfeed-mcp"), "--check", name],
+                          capture_output=True, text=True, timeout=60)
+    return done.returncode == 0
+
+
+def read_store(fetch, tries=5, wait=1.5):
+    """Read the saved file. gcloud reports 404 when a save replaces the file mid-download, so try again."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return json.loads(fetch())
+        except CouldNotRun as err:
+            if "404" not in str(err) or not left:
+                raise
+            time.sleep(wait)
+
+
+def post_saved(store, post_id):
+    """True when the post is in the saved feed or still waiting for a browser to collect it."""
+    for user in store.get("users", {}).values():
+        if post_id in user.get("posts", {}):
+            return True
+        if any(m.get("post", {}).get("id") == post_id for m in user.get("pending", [])):
+            return True
+    return False
+
+
+def verdict(agents, saved):
+    return "pass" if all(agents.values()) and saved else "fail"
+
+
+def run(do_restart):
+    cfg, now = settings(), dt.datetime.now()
+    if not MARKER.exists():
+        raise CouldNotRun(f"missing {MARKER}")
+    if do_restart:
+        restart(cfg, now)
+    started = dt.datetime.now(dt.timezone.utc)
+    agents = {name: agent_ok(name) for name in AGENTS}
+    store = read_store(lambda: gcloud(["storage", "cat", f"gs://{cfg[0]}-arcfeed-data/live/store.json"], cfg))
+    saved = post_saved(store, json.loads(MARKER.read_text())["post_id"])
+    revision = gcloud(["run", "services", "describe", SERVICE, f"--region={cfg[2]}",
+                       "--format=value(status.latestReadyRevisionName)"], cfg)
+    opened = gcloud(["logging", "read", 'resource.type="cloud_run_revision" AND '
+                     f'resource.labels.revision_name="{revision}" AND httpRequest.requestUrl:"/api/internal/sync"',
+                     "--limit=1", "--freshness=8d", "--format=value(timestamp)"], cfg)
+    return {"at": started.isoformat(timespec="seconds"), "result": verdict(agents, saved), "restarted": do_restart,
+            "agents": agents, "test_post_saved": saved, "browser_opened_since_restart": bool(opened), "revision": revision}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--restart", action="store_true")
+    parser.add_argument("--summary", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    opts = parser.parse_args()
+    if opts.summary:
+        rows = [json.loads(l) for l in LOG.read_text().splitlines()] if LOG.exists() else []
+    else:
+        try:
+            row = run(opts.restart)
+        except (CouldNotRun, ValueError, subprocess.TimeoutExpired) as err:
+            row = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "result": "could_not_run", "why": str(err)}
+        DATA.mkdir(exist_ok=True)
+        with LOG.open("a") as log:
+            log.write(json.dumps(row) + "\n")
+        rows = [row]
+    for row in rows:
+        print(json.dumps(row) if opts.json else "  ".join(f"{k}={v}" for k, v in row.items()))
+    results = {row["result"] for row in rows}
+    return 1 if "fail" in results else 3 if "could_not_run" in results else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
