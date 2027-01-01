@@ -565,6 +565,57 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
             />
           </div>
 
+          <div className="cmp-pair cmp-pair-title">
+            <div className="cmp-field">
+              <label htmlFor="composer-title" className="cmp-label">
+                Title
+              </label>
+              <input
+                id="composer-title"
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                maxLength={240}
+                placeholder={titlePlaceholder}
+                aria-required="true"
+                className="arc-input cmp-input"
+              />
+            </div>
+            <div className="cmp-field">
+              <label htmlFor="composer-source" className="cmp-label">
+                Source
+              </label>
+              <input
+                id="composer-source"
+                type="text"
+                value={sourceApp}
+                onChange={(e) => setSourceApp(e.target.value)}
+                maxLength={80}
+                placeholder="User"
+                className="arc-input cmp-input"
+              />
+            </div>
+          </div>
+
+          <div className="cmp-field">
+            <label htmlFor="composer-body" className="cmp-label">
+              {bodyLabel} <small>Markdown works here</small>
+            </label>
+            <textarea
+              id="composer-body"
+              rows={postType === 'carousel' ? 2 : 4}
+              value={bodyMd}
+              onChange={(e) => setBodyMd(e.target.value)}
+              maxLength={12000}
+              placeholder={
+                postType === 'decision'
+                  ? 'The trade-offs, what you recommend, and what it changes'
+                  : 'Notes, bullet points, or instructions for your agents'
+              }
+              className="arc-input cmp-input cmp-textarea"
+            />
+          </div>
+
           {/* Brief: optional link pill */}
           {postType === 'brief' && (
             <div className="cmp-pair">
@@ -877,57 +928,6 @@ export const CardComposerModal: React.FC<CardComposerModalProps> = ({
                 </span>
               </p>
             )}
-          </div>
-
-          <div className="cmp-pair cmp-pair-title">
-            <div className="cmp-field">
-              <label htmlFor="composer-title" className="cmp-label">
-                Title
-              </label>
-              <input
-                id="composer-title"
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                maxLength={240}
-                placeholder={titlePlaceholder}
-                aria-required="true"
-                className="arc-input cmp-input"
-              />
-            </div>
-            <div className="cmp-field">
-              <label htmlFor="composer-source" className="cmp-label">
-                Source
-              </label>
-              <input
-                id="composer-source"
-                type="text"
-                value={sourceApp}
-                onChange={(e) => setSourceApp(e.target.value)}
-                maxLength={80}
-                placeholder="User"
-                className="arc-input cmp-input"
-              />
-            </div>
-          </div>
-
-          <div className="cmp-field">
-            <label htmlFor="composer-body" className="cmp-label">
-              {bodyLabel} <small>Markdown works here</small>
-            </label>
-            <textarea
-              id="composer-body"
-              rows={postType === 'carousel' ? 2 : 4}
-              value={bodyMd}
-              onChange={(e) => setBodyMd(e.target.value)}
-              maxLength={12000}
-              placeholder={
-                postType === 'decision'
-                  ? 'The trade-offs, what you recommend, and what it changes'
-                  : 'Notes, bullet points, or instructions for your agents'
-              }
-              className="arc-input cmp-input cmp-textarea"
-            />
           </div>
 
           {error && (
